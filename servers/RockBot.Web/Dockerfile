@@ -20,6 +20,9 @@ FROM ${DOTNET_REGISTRY}/dotnet/aspnet:10.0
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 WORKDIR /app
 COPY --from=build /app .
+# apt over HTTPS: some build networks allow outbound 443 only. The base image has ca-certificates.
+RUN find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) \
+      -exec sed -i 's|http://|https://|g' {} +
 # The Chromium headless shell this Microsoft.Playwright version expects, and its libraries,
 # installed with the driver bundled in the package.
 RUN NODE=$(echo /app/.playwright/node/linux-*/node) \

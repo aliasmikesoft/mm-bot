@@ -10,6 +10,9 @@ COPY src/RockBot.Sandbox/ src/RockBot.Sandbox/
 RUN dotnet publish src/RockBot.Sandbox/RockBot.Sandbox.csproj -c Release -o /app
 
 FROM ${DOTNET_REGISTRY}/dotnet/aspnet:10.0
+# apt over HTTPS: some build networks allow outbound 443 only. The base image has ca-certificates.
+RUN find /etc/apt -type f \( -name '*.list' -o -name '*.sources' \) \
+      -exec sed -i 's|http://|https://|g' {} +
 # The sandbox has no internet, so the document toolkit is baked in: pandoc, and Python libraries
 # for Word, Excel, PowerPoint and PDF (weasyprint is also pandoc's PDF engine; it needs pango).
 RUN apt-get update \
