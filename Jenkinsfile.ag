@@ -1,0 +1,219 @@
+// AG for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
+// ag-pipelines/templates/multi-image-ag.Jenkinsfile (lib-v1.24.0, with BUILD_ARGS, #786).
+//
+// One job builds all four images from one commit under ONE tag, <branch>-<YYYY-MM-DD>.<build>,
+// because they are deployed together: the Host, bridge and sandbox share tokens and a protocol.
+//   mm-bot-host     src/RockBot.Host/Dockerfile
+//   mm-bot-bridge   src/RockBot.Bridge/Dockerfile
+//   mm-bot-sandbox  src/RockBot.Sandbox/Dockerfile
+//   mm-bot-web      servers/RockBot.Web/Dockerfile
+// Context is the repo root for all four. tools/RockBot.TestA2A and tools/RockBot.TestMcp also
+// have Dockerfiles; they are upstream's scenario fixtures and are not built.
+// ci/tests/pipelines.tests.sh (run by CI) fails if a Dockerfile named here is moved or removed.
+//
+// BUILD_ARGS: DOTNET_REGISTRY points the Dockerfiles' .NET base images at the mesh mirror. The
+// Dockerfiles take that argument once aliasmikesoft/mm-bot#1 merges; until then it is unused and
+// the images build from the Dockerfiles' own base (mcr.microsoft.com). A changed parameter default
+// applies from the build AFTER the one that declares it: run the first AG build by hand once the
+// job has registered its parameters, and check the Kaniko log shows the mirror.
+//
+// DEPLOY_ENABLED (not in the template; as mikesoft-money's Jenkinsfile.ag): default OFF. AG builds,
+// pushes and scans; it hands the tag to cd-pipelines/mm-bot, and tags the released commit, only
+// when it is on. A later PR turns it on once mikesoft-k8s/mm-bot/apply.sh exists
+// (aliasmikesoft/mikesoft-k8s#824). A job that already ran keeps its stored value for the build
+// that changes this default.
+//
+// TRIVY GATE (decision, #3): the four images gate as ONE set, as the template does. Every image
+// is scanned; a fixable CRITICAL in ANY of them fails the build before the handoff, so nothing
+// deploys for that commit and the running set stays. Not per image: the set only deploys whole,
+// so passing three images would deploy nothing, and passing a flagged web image would deploy the
+// vulnerable one. No .trivyignore in this repo: it is public, and an ignore entry names an
+// unpatched CVE in a running image (the CVE-report rule, mikesoft-jenkins#784). A fixable
+// CRITICAL in the web image's Chromium layer (the packages `playwright install --with-deps`
+// adds, or the Playwright driver) is handled as a blocked build: the finding goes to a private
+// issue, and the fix is a rebuild once the base image or package is fixed, or a Playwright bump
+// (upstream's, synced, or a fork change like #1's). HIGH stays UNSTABLE and still deploys, as
+// everywhere in the mesh. Reverse: gate per image here, or read an ignore file from outside this
+// repository.
+//
+// CREDENTIALS: kaniko push + trivy pull read the registry-credentials dockerconfig mounted into
+// the ag pod (#99).
+
+@Library('mikesoft-pipeline@lib-v1.24.0') _
+
+// #208: Groovy-CPS doesn't support the spread-dot operator inside a script{} block, so parsing
+// IMAGE_SPECS runs @NonCPS (pure string/collection work, no pipeline steps inside).
+@NonCPS
+List<String> parseImageSpecs(String raw) {
+    return raw.split('\n').collect { it.trim() }.findAll { it && !it.startsWith('#') }
+}
+
+pipeline {
+  // No pipeline-level agent (#651): the 'AG' stage below allocates the pod.
+  agent none
+
+  triggers {
+    // Also declared in mikesoft-jenkins' job-dsl (#204, aliasmikesoft/mikesoft-jenkins#746).
+    upstream(upstreamProjects: 'ci-pipelines/mm-bot/main',
+             threshold: hudson.model.Result.SUCCESS)
+  }
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '25'))
+  }
+
+  parameters {
+    string(name: 'SERVICE_NAME', defaultValue: 'mm-bot',
+           description: 'Repo name = CD job path = mikesoft-k8s dir = namespace')
+    text(name: 'IMAGE_SPECS', defaultValue: '''mm-bot-host=src/RockBot.Host/Dockerfile
+mm-bot-bridge=src/RockBot.Bridge/Dockerfile
+mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile
+mm-bot-web=servers/RockBot.Web/Dockerfile''',
+         description: 'One <image-name>=<dockerfile-path>[@<context-dir>] per line; all images share this build\'s unique tag')
+    text(name: 'BUILD_ARGS', defaultValue: 'DOTNET_REGISTRY=registry.k8s.mikesoft.io/mirror/mcr.microsoft.com',
+         description: 'Optional. One KEY=VALUE per line, passed as --build-arg to every image\'s Kaniko run; empty = no build args')
+    string(name: 'GIT_SHA', defaultValue: '',
+           description: 'Commit to package (full or short SHA); empty = HEAD of checkout')
+    string(name: 'BRANCH_NAME', defaultValue: 'main',
+           description: 'Branch being packaged; slugified into the shared image tag')
+    booleanParam(name: 'DEPLOY_ENABLED', defaultValue: false,
+                 description: 'Hand the tag to cd-pipelines/mm-bot (mikesoft-k8s mm-bot/apply.sh) and tag the released commit; off builds, pushes and scans only')
+  }
+
+  environment {
+    REGISTRY = 'registry.k8s.mikesoft.io'
+  }
+
+  stages {
+    // The one stage that holds the pod (#651), with an activity-based timeout. post {} lives in
+    // here with the agent: under `agent none` a top-level post has no workspace to run in.
+    stage('AG') {
+      agent { label 'ag' }
+      options {
+        timeout(time: 20, unit: 'MINUTES', activity: true)
+      }
+      stages {
+
+        stage('Checkout') {
+          steps {
+            checkout scm
+            script {
+              if (params.GIT_SHA?.trim()) {
+                sh "git checkout --detach ${params.GIT_SHA}"
+              }
+              env.SHORT_SHA  = sh(script: 'git rev-parse --short=8 HEAD', returnStdout: true).trim()
+              env.BUILD_DATE = sh(script: 'date +%Y-%m-%d', returnStdout: true).trim()
+              env.SAFE_BRANCH = params.BRANCH_NAME.replaceAll(/[^A-Za-z0-9_.-]/, '-')
+              // ONE tag for the whole set.
+              env.IMAGE_TAG = "${env.SAFE_BRANCH}-${env.BUILD_DATE}.${env.BUILD_NUMBER}"
+              currentBuild.description = "packaging ${params.SERVICE_NAME} set @ ${env.IMAGE_TAG} (${env.SHORT_SHA})"
+              // Params aren't reliably exposed as shell env vars on a job's first build (#181).
+              env.IMAGE_SPECS_RAW = params.IMAGE_SPECS
+              env.BUILD_ARGS_RAW = params.BUILD_ARGS ?: ''
+            }
+          }
+        }
+
+        stage('Build & Push all images (Kaniko)') {
+          steps {
+            // #214: one shell script, one exec into the kaniko container, for every image.
+            container('kaniko') {
+              sh '''
+                # BUILD_ARGS (#786) become "$@": one --build-arg per line, each
+                # line one argument. Read from a here-document, not a pipe, so
+                # the loop runs in this shell and `set --` survives it.
+                set --
+                while IFS= read -r arg; do
+                  arg="$(printf '%s' "$arg" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+                  case "$arg" in
+                    ''|'#'*) continue ;;
+                    =*)  echo "BUILD_ARGS: line '$arg' has an empty KEY" >&2; exit 1 ;;
+                    *=*) ;;
+                    *)   echo "BUILD_ARGS: line '$arg' is not KEY=VALUE (no '=')" >&2; exit 1 ;;
+                  esac
+                  set -- "$@" --build-arg "$arg"
+                done <<BUILD_ARGS_EOF
+$BUILD_ARGS_RAW
+BUILD_ARGS_EOF
+                echo "$IMAGE_SPECS_RAW" | while IFS= read -r spec; do
+                  spec="$(printf '%s' "$spec" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+                  case "$spec" in
+                    ''|'#'*) continue ;;
+                  esac
+                  name="${spec%%=*}"
+                  rest="${spec#*=}"
+                  case "$rest" in
+                    *@*) dockerfile="${rest%%@*}"; context="${rest#*@}" ;;
+                    *)   dockerfile="$rest"; context="." ;;
+                  esac
+                  echo "building $name from $dockerfile (context $context)"
+                  /kaniko/executor --context "dir://$PWD/$context" --dockerfile "$dockerfile" \
+                    --destination "${REGISTRY}/${name}:${IMAGE_TAG}" \
+                    --cache=true --cache-repo "${REGISTRY}/kaniko-cache" \
+                    --snapshot-mode=redo --use-new-run \
+                    --image-fs-extract-retry=3 --push-retry=3 "$@"
+                  echo "Pushed ${REGISTRY}/${name}:${IMAGE_TAG}"
+                done
+              '''
+            }
+          }
+        }
+
+        stage('Scan all images (Trivy)') {
+          steps {
+            script {
+              // The set gates together (see the header): a fixable CRITICAL in ANY image fails here.
+              def specs = parseImageSpecs(params.IMAGE_SPECS)
+              for (spec in specs) {
+                def name = spec.split('=', 2)[0].trim()
+                container('trivy') {
+                  trivyScan("${env.REGISTRY}/${name}:${env.IMAGE_TAG}")
+                }
+              }
+            }
+          }
+        }
+      }
+
+      post {
+        // Handoff policy (#179): SUCCESS deploys; UNSTABLE (HIGH CVEs) also deploys, with the
+        // 7-day exception clock; FAILURE (incl. fixable CRITICALs) never reaches a handoff.
+        // Each is gated on DEPLOY_ENABLED (see the header).
+        success {
+          script { handOff('') }
+        }
+        unstable {
+          script {
+            handOff("UNSTABLE handoff (#179): HIGH CVE(s) flagged — deploying ${env.IMAGE_TAG} anyway per the gate-6 policy; the 7-day exception clock is running (dev-docs/security/image-scanning.md).")
+          }
+        }
+        failure {
+          echo 'AG failed — CD was not triggered, so nothing deploys for this commit.'
+        }
+      }
+    }
+  }
+}
+
+// Hands the set's tag to CD and marks the released commit, or says why it did not.
+def handOff(String note) {
+  if (!params.DEPLOY_ENABLED) {
+    echo "CD handoff skipped: DEPLOY_ENABLED is off, so ${env.IMAGE_TAG} was built, pushed and scanned but not deployed."
+    return
+  }
+  build job: "cd-pipelines/${params.SERVICE_NAME}",
+        parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)],
+        wait: false
+  if (note) {
+    echo note
+  }
+  echo "Triggered cd-pipelines/${params.SERVICE_NAME} with IMAGE_TAG=${env.IMAGE_TAG}"
+  // Mark the released commit in git (#634, #636). After the handoff so a tagging problem can
+  // never delay a deploy; a failure here is UNSTABLE, not red. main only: a feature-branch
+  // build is not a release.
+  if (params.BRANCH_NAME == 'main') {
+    tagReleasedCommit(repo: "aliasmikesoft/${params.SERVICE_NAME}", tag: "build-${env.IMAGE_TAG}")
+  }
+}

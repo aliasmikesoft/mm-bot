@@ -1,0 +1,141 @@
+// CD for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
+// cd-pipelines/templates/dotnet-cd.Jenkinsfile (lib-v1.24.0) with the defaults set for mm-bot.
+//
+// AG (Jenkinsfile.ag) builds the four images (mm-bot-host, mm-bot-bridge, mm-bot-sandbox,
+// mm-bot-web) under ONE tag and hands that tag here. apply.sh in mikesoft-k8s/mm-bot/ deploys the
+// set together: the Host, bridge and sandbox share tokens and a protocol, so they never run at
+// different versions.
+//
+// Not live yet. mikesoft-k8s/mm-bot/apply.sh does not exist (aliasmikesoft/mikesoft-k8s#824), and
+// Jenkinsfile.ag's DEPLOY_ENABLED defaults to false, so AG never starts this job. A manual run
+// before apply.sh exists stops at the Deploy stage's apply.sh check, before any kubectl runs.
+//
+// apply.sh CONTRACT (mikesoft-k8s/mm-bot/apply.sh): in: IMAGE_TAG (env); does the apply,
+// rollout and health check for the whole set. CD never inlines kubectl.
+//
+// INTEGRATION_TEST_JOB is empty: mm-bot has no integration suite in the mesh. Upstream's scenario
+// runner (tools/RockBot.Scenarios) calls real models and costs money, so it is not wired here.
+//
+// FAILURE ALERT: cdFailureAlert (ntfy) names the failed stage and the consecutive-failure streak.
+@Library('mikesoft-pipeline@lib-v1.24.0') _
+
+pipeline {
+  // No pipeline-level agent (#651): the 'CD' stage below allocates the pod.
+  agent none
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '25'))
+  }
+
+  parameters {
+    string(name: 'SERVICE_NAME', defaultValue: 'mm-bot',
+           description: 'Repo name = mikesoft-k8s manifest dir = target namespace')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: 'Unique image tag to deploy (passed by AG: <branch>-<YYYY-MM-DD>.<build>), shared by all four images')
+    string(name: 'K8S_MANIFEST_REPO', defaultValue: 'https://github.com/aliasmikesoft/mikesoft-k8s.git',
+           description: 'Repo holding the per-service manifests + apply.sh')
+    string(name: 'K8S_MANIFEST_REF', defaultValue: 'main',
+           description: 'Branch/ref of the manifests repo to deploy from')
+    string(name: 'INTEGRATION_TEST_JOB', defaultValue: '',
+           description: 'Optional job run against the namespace after deploy; empty skips it')
+  }
+
+  stages {
+    // The one stage that holds the pod (#651), with an activity-based timeout. post {} lives in
+    // here with the agent: under `agent none` a top-level post has no workspace to run in.
+    stage('CD') {
+      agent { label 'cd' }
+      options {
+        timeout(time: 20, unit: 'MINUTES', activity: true)
+      }
+      stages {
+
+        stage('Validate') {
+          steps {
+            script {
+              env.CD_STAGE = 'Validate'
+              if (!params.IMAGE_TAG?.trim()) {
+                error 'IMAGE_TAG is required — CD is normally triggered by AG, which passes it.'
+              }
+              // #181: params are not exposed as shell env vars on a job's first build, so the
+              // tag is resolved into env here.
+              env.DEPLOY_TAG = params.IMAGE_TAG.trim()
+              currentBuild.description = "deploying ${params.SERVICE_NAME}:${params.IMAGE_TAG} to ns ${params.SERVICE_NAME}"
+            }
+          }
+        }
+
+        stage('Checkout manifests') {
+          steps {
+            script { env.CD_STAGE = 'Checkout manifests' }
+            dir('mikesoft-k8s') {
+              git url: params.K8S_MANIFEST_REPO,
+                  branch: params.K8S_MANIFEST_REF,
+                  credentialsId: 'github-pat-userpass'
+            }
+          }
+        }
+
+        stage('Deploy') {
+          steps {
+            script { env.CD_STAGE = 'Deploy' }
+            container('tools') {
+              dir("mikesoft-k8s/${params.SERVICE_NAME}") {
+                sh '''
+                  test -x ./apply.sh || { echo "mikesoft-k8s/${SERVICE_NAME}/apply.sh missing or not executable — is the service onboarded in the manifests repo?"; exit 1; }
+                  test -n "${DEPLOY_TAG}" || { echo "DEPLOY_TAG empty — refusing to deploy (would fall back to :latest, #181)"; exit 1; }
+                  IMAGE_TAG="${DEPLOY_TAG}" ./apply.sh
+                '''
+              }
+            }
+          }
+        }
+      }
+
+      post {
+        failure {
+          cdFailureAlert()
+        }
+      }
+    }
+
+    // Outside the 'CD' stage on purpose (#653 review): the build step needs no agent, so the cd
+    // pod is released while a suite runs. Skipped while INTEGRATION_TEST_JOB is empty.
+    stage('Integration Tests') {
+      when { expression { params.INTEGRATION_TEST_JOB?.trim() } }
+      steps {
+        script {
+          env.CD_STAGE = 'Integration Tests'
+          def result = build job: params.INTEGRATION_TEST_JOB,
+                             parameters: [
+                               string(name: 'SERVICE_NAME',     value: params.SERVICE_NAME),
+                               string(name: 'TARGET_NAMESPACE',  value: params.SERVICE_NAME),
+                               string(name: 'IMAGE_TAG',         value: params.IMAGE_TAG)
+                             ],
+                             propagate: true,
+                             wait: true
+          echo "Integration tests passed: ${result.absoluteUrl}"
+        }
+      }
+      post {
+        failure {
+          timeout(time: 20, unit: 'MINUTES') {
+            node('cd') {
+              cdFailureAlert()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    // No workspace needed: these only set the description and echo.
+    success {
+      script { currentBuild.description = "✅ ${params.SERVICE_NAME}:${params.IMAGE_TAG} live in ns ${params.SERVICE_NAME}" }
+      echo "NOTIFY: ${params.SERVICE_NAME} deployed — ${params.IMAGE_TAG}"
+    }
+  }
+}
