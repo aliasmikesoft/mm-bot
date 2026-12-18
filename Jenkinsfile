@@ -17,13 +17,23 @@
 //      covers: mikesoft-jenkins dev-docs/security/untrusted-ci.md, item 8). It checks that the
 //      paths these Jenkinsfiles name still exist and that they still match the templates.
 //
-// Coverage: COVERAGE_THRESHOLD stays at 80. Upstream at 834badc measured 84.0% (6814/8115 lines,
+// Coverage: COVERAGE_THRESHOLD stays at 80. Upstream at 834badc measured 84.0% (6815/8115 lines,
 // the library's merged union) in mcr.microsoft.com/dotnet/sdk:10.0 as uid 1000 without Docker,
 // python3 or Chromium; the tests that need those go Inconclusive (reported as skipped).
 //
 // The library's new-unit-test gate counts xUnit [Fact]/[Theory]; MSTest [TestMethod] is
 // invisible to it until aliasmikesoft/mikesoft-jenkins#792 lands. A fork PR whose only new tests
-// are MSTest uses [no-test-required] in a commit message and says so in the PR.
+// are MSTest uses [no-test-required] in a commit message and says so in the PR. A sync PR carries
+// it in the fork's merge commit and lists upstream's added [TestMethod]/[DataRow] cases with a
+// git-diff count. A sync that drops coverage below 80% gets Fozzie-signed scoping under #148, not
+// a lower threshold.
+//
+// Upstream syncs (until mikesoft-jenkins#799): before pushing a sync branch, check upstream's diff
+// for Jenkinsfile* and ci/ changes, and push it as a merge onto the fork's main, never as
+// upstream/main itself. ci/tests/pipelines.tests.sh catches drift, not attack: a branch that
+// rewrites a Jenkinsfile can rewrite the template hashes in the same push, and the branch's
+// Jenkinsfile decides whether the suite runs. Reviewers recompute the hashes from mikesoft-jenkins
+// themselves rather than trust the values in the suite.
 //
 // Not run: upstream's scripts/loc.sh (its own size budget) and tools/RockBot.Scenarios (calls
 // real models, costs money). No catalog submodule and no .catalog.yaml (#3): catalogCheck skips.
