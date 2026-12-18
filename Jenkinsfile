@@ -26,7 +26,8 @@
 // are MSTest uses [no-test-required] in a commit message and says so in the PR. A sync PR carries
 // it in the fork's merge commit and lists upstream's added [TestMethod]/[DataRow] cases with a
 // git-diff count. A sync that drops coverage below 80% gets Fozzie-signed scoping under #148, not
-// a lower threshold.
+// a lower threshold. Sync reviewers also look for new [ExcludeFromCodeCoverage] attributes, which
+// shrink what the gate measures without any file the suite can see.
 //
 // Upstream syncs (until mikesoft-jenkins#799): before pushing a sync branch, check upstream's diff
 // for Jenkinsfile* and ci/ changes, and push it as a merge onto the fork's main, never as

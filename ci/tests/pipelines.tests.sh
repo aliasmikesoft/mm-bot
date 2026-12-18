@@ -89,11 +89,18 @@ assert "the targets file's condition is the one this suite checks" \
 assert "the targets file has one ItemGroup, the conditioned one (nothing reaches non-test projects)" \
   bash -c "test \"\$(grep -c '<ItemGroup' ci/mesh-test-reporting.targets)\" -eq 1 && test \"\$(grep -c '<PackageReference' ci/mesh-test-reporting.targets)\" -eq 2 && ! grep -qE '<(Import|PropertyGroup|Target)[ >]' ci/mesh-test-reporting.targets"
 
-# dotnetTest applies a repo-root coverlet.runsettings automatically, and its filters change what
+# dotnetTest applies a repo-root coverlet.runsettings automatically, and `dotnet test` honours an
+# MSBuild RunSettingsFilePath (or VSTestSetting) pointing anywhere. Either one's filters change what
 # the 80% gate measures (#148: Fozzie-signed). Upstream is untrusted, so a sync that brings one
 # fails here and comes to QA instead of scoping the gate silently.
 assert "no .runsettings file at the repository root (coverage scoping needs Fozzie's sign-off, #148)" \
   bash -c "test -z \"\$(find . -maxdepth 1 -iname '*.runsettings' -print)\""
+
+assert "no tracked .runsettings file anywhere in the repository" \
+  bash -c "! git ls-files | grep -i '\.runsettings\$'"
+
+assert "no RunSettingsFilePath or VSTestSetting in any tracked .props, .targets or .csproj" \
+  bash -c "! git ls-files -z '*.props' '*.targets' '*.csproj' | xargs -0 -r grep -nE 'RunSettingsFilePath|VSTestSetting'"
 
 assert "the solution has MSTest projects for the targets file to reach (the check above is not vacuous)" \
   bash -c "grep -o 'Path=\"[^\"]*Tests\.csproj\"' '$SOLUTION' | grep -q ."
@@ -167,19 +174,30 @@ TEMPLATE_CI_SHA=c3a102e7c07b63a96acd1019f7de52cae3a990e6737009ef0a28a0ca8c943d81
 TEMPLATE_AG_SHA=92b5b08696a54edf3d2079c46d750a6213ddb73d2eae0ae000305e8142cfd024
 TEMPLATE_CD_SHA=c9569db4aa5853114d3804f52f2e2d02f5065a84d527221fe3a5c1f01487ad8f
 
-# Removes the literal block $2 from the text $1, which must hold it exactly once; prints the
-# result, or fails if the block is absent or repeated.
-drop_block() { # drop_block <text> <block>
-  local text="$1" block="$2" rest
-  rest="${text/"$block"/}"
+# Removes the literal block $3 from the text $1 at its declared position, right after the literal
+# anchor $2: "$anchor$block" must occur exactly once, and the block nowhere else. Prints the result
+# with the anchor kept, or fails. The anchor pins WHERE a change sits, not only what it says: the
+# Self-Tests stage moved before Checkout would run in an empty workspace, find no suites and pass.
+drop_block() { # drop_block <text> <anchor> <block>
+  local text="$1" anchor="$2" block="$3" rest
+  rest="${text/"$anchor$block"/$anchor}"
   [ "$rest" != "$text" ] || return 1
   case "$rest" in *"$block"*) return 1 ;; esac
   printf '%s\n' "$rest"
 }
 
-# The fork's CI with its three changes (Jenkinsfile header) taken back out, each matched literally.
+# The fork's CI with its three changes (Jenkinsfile header) taken back out, each matched literally
+# at its declared place.
+CI_ANCHOR_2="              env.GIT_URL = vars.GIT_URL
+"
 CI_CHANGE_2="              // mm-bot: read by MSBuild as a property in Restore, Build and Unit Tests (header, 2).
               env.CustomAfterMicrosoftCommonTargets = \"\${env.WORKSPACE}/ci/mesh-test-reporting.targets\"
+"
+# Change 3 sits right after the new-unit-test stage, so after Checkout.
+CI_ANCHOR_3="            enforceNewUnitTest()
+          }
+        }
+
 "
 CI_CHANGE_3="        // mm-bot (header, 3): the fork's own pipeline checks. In jnlp: bash, git, coreutils.
         stage('Pipeline Self-Tests') {
@@ -192,18 +210,20 @@ CI_CHANGE_3="        // mm-bot (header, 3): the fork's own pipeline checks. In j
 ci_as_template() {
   local t
   t="$(awk '/^@Library/{f=1} f' Jenkinsfile)" || return 1
-  t="$(drop_block "$t" "$CI_CHANGE_2")" || { echo "change 2 is not exactly as declared"; return 1; }
-  t="$(drop_block "$t" "$CI_CHANGE_3")" || { echo "change 3 is not exactly as declared"; return 1; }
+  t="$(drop_block "$t" "$CI_ANCHOR_2" "$CI_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared"; return 1; }
+  t="$(drop_block "$t" "$CI_ANCHOR_3" "$CI_CHANGE_3")" || { echo "change 3 is not exactly as declared, where declared"; return 1; }
   printf '%s\n' "$t" | sed "s/defaultValue: 'RockBot.slnx',/defaultValue: 'MyService.sln',/"
 }
 # The fork's CD with its two changes (Jenkinsfile.cd header) taken back out.
+CD_ANCHOR_2="    buildDiscarder(logRotator(numToKeepStr: '25'))
+"
 CD_CHANGE_2="    // mm-bot (header, 2): nothing from this repository reaches the cd pod.
     skipDefaultCheckout()
 "
 cd_as_template() {
   local t
   t="$(awk '/^@Library/{f=1} f' Jenkinsfile.cd)" || return 1
-  t="$(drop_block "$t" "$CD_CHANGE_2")" || { echo "change 2 is not exactly as declared"; return 1; }
+  t="$(drop_block "$t" "$CD_ANCHOR_2" "$CD_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared"; return 1; }
   printf '%s\n' "$t" | sed "s/name: 'SERVICE_NAME', defaultValue: 'mm-bot',/name: 'SERVICE_NAME', defaultValue: 'my-service',/"
 }
 # The fork's AG with its CUSTOMISE values put back to the template's.
@@ -241,12 +261,12 @@ assert "CD allocates only the cd pod (and cd again for the failure alert)" \
 
 no_inline_pods() {
   for f in Jenkinsfile Jenkinsfile.ag Jenkinsfile.cd; do
-    if code_of "$f" | grep -nE 'node[[:space:]]*\(|podTemplate|kubernetes|agent[[:space:]]*\{[[:space:]]*(docker|dockerfile)' | grep -vE "^[0-9]+:[[:space:]]*node\('(ci-shell|cd)'\) \{$"; then
+    if code_of "$f" | grep -nE 'node[[:space:]]*\(|"node"|podTemplate|kubernetes|agent[[:space:]]*\{[[:space:]]*(docker|dockerfile)|^[[:space:]]*(docker|dockerfile)[[:space:]]*(\{|true)|agent[[:space:]]+any' | grep -vE "^[0-9]+:[[:space:]]*node\('(ci-shell|cd)'\) \{$"; then
       echo "in $f"; return 1
     fi
   done
 }
-assert "no other node(), no podTemplate, no kubernetes or docker agent in any pipeline" no_inline_pods
+assert "no other node(), no podTemplate, no kubernetes, docker or 'any' agent in any pipeline" no_inline_pods
 
 postpr_in_ci_shell() {
   [ "$(code_of Jenkinsfile | grep -c 'postPrSummary()')" -eq 1 ] && code_of Jenkinsfile | grep -B1 'postPrSummary()' | grep -q "node('ci-shell')"
