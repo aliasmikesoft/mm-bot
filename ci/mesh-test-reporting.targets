@@ -1,0 +1,29 @@
+<!--
+  Mesh CI only (aliasmikesoft/mm-bot#3). The mesh's dotnetTest and publishTestResults library
+  steps need two VSTest extensions that upstream's MSTest projects do not reference:
+  coverlet.collector (the 'XPlat Code Coverage' collector) and XunitXml.TestLogger (the 'xunit'
+  logger; it reports any VSTest run, MSTest included).
+
+  Imported only when CustomAfterMicrosoftCommonTargets points here: the fork's Jenkinsfile sets
+  it as an environment variable, which MSBuild reads as a property. No upstream file references
+  this one, so a merge of upstream/main cannot conflict with it, and builds without the
+  variable (developers, Dockerfiles, upstream's CI) are unchanged.
+
+  Test projects are found by name, not by IsTestProject: that property comes from a package's
+  props, which do not exist yet when the first restore evaluates the project.
+  ci/tests/pipelines.tests.sh checks that every project referencing MSTest matches.
+
+  To reproduce CI locally, export CustomAfterMicrosoftCommonTargets="$PWD/ci/mesh-test-reporting.targets"
+  and run the Jenkinsfile's restore, build and test commands (the library's dotnetTest).
+-->
+<Project>
+  <ItemGroup Condition="$(MSBuildProjectName.EndsWith('Tests'))">
+    <PackageReference Include="coverlet.collector" Version="6.0.4">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="XunitXml.TestLogger" Version="8.0.0">
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+</Project>

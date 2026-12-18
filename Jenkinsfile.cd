@@ -1,0 +1,222 @@
+// CD for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
+// cd-pipelines/templates/dotnet-cd.Jenkinsfile at 2b35ef4.
+//
+// AG (Jenkinsfile.ag) builds the four images (mm-bot-host, mm-bot-bridge, mm-bot-sandbox,
+// mm-bot-web) under ONE tag and hands that tag here; mikesoft-k8s/mm-bot/apply.sh deploys the set
+// together. Not live yet: apply.sh does not exist (aliasmikesoft/mikesoft-k8s#824), and
+// Jenkinsfile.ag's DEPLOY_ENABLED defaults to false, so AG never starts this job.
+//
+// What differs from the template (ci/tests/pipelines.tests.sh checks the rest against a hash of
+// the template's code, from @Library to the end):
+//
+//   1. SERVICE_NAME defaults to mm-bot.
+//   2. options { skipDefaultCheckout() }. This job runs in the trusted cd pod, with the deploy
+//      ServiceAccount and github-pat-userpass, and needs nothing from this repository: without
+//      it, declarative checks this repo's main out into the workspace, where a committed
+//      mikesoft-k8s/mm-bot/apply.sh would survive the manifests clone and be run by the Deploy
+//      stage (Bunsen, #6). The template-wide fix is mikesoft-jenkins#806.
+//
+// INTEGRATION_TEST_JOB stays empty: upstream's scenario runner calls real models and costs money.
+//
+// ---------------------------------------------------------------------------------------------
+// The template's own header follows.
+//
+// CD Jenkinsfile template for mikesoft services (issue #14; reworked to the
+// single-environment, apply-from-mikesoft-k8s model in #133).
+//
+// STACK-AGNOSTIC (#138): despite the filename, nothing here is .NET-specific
+// — frontend services use this same template, with INTEGRATION_TEST_JOB
+// pointing at their Cypress E2E job (cd-pipelines/templates/frontend-e2e.
+// Jenkinsfile). The old frontend-cd dev/prod/promotion template is retired.
+//
+// MODEL (#133): one environment. Each service deploys to a namespace named
+// after its repo. Manifests live centrally in the mikesoft-k8s repo; CD checks
+// them out and runs the service's `apply.sh` there, passing the unique image
+// tag AG built. There is NO dev/prod split, NO promotion/approval gate, and NO
+// digest handoff — a future multi-environment/cloud world can reintroduce
+// promotion (see team-skills/deployment-pipeline.md).
+//
+//   Deploy (apply.sh) -> Integration Tests (optional, against the namespace)
+//
+// TRIGGERED BY AG (#133): the AG pipeline calls this job on success with
+// IMAGE_TAG=<branch>-<YYYY-MM-DD>.<build>. That tag is what gets deployed.
+//
+// apply.sh CONTRACT (mikesoft-k8s/<service>/apply.sh):
+//   in:   IMAGE_TAG (env). Sources config.sh. Requires the namespace secrets
+//         to already exist (app-secrets, registry-creds) — created once at
+//         onboarding (manual today; ESO + Bitwarden SM later, #132).
+//   does: 02-apply.sh (namespace + configmap + cert manifest + sed __IMAGE_TAG__
+//         Deployment + rollout status) -> 03-promote-cert.sh (idempotent) ->
+//         04-verify.sh (health). No Bitwarden — CD holds no vault access.
+// CD invokes apply.sh; it never inlines kubectl. mikesoft-k8s stays the single
+// source of truth for HOW a service deploys.
+//
+// FAILURE ALERT (aliasmikesoft/mikesoft-auth#279): a failed CD run is published
+// to ntfy through the shared cdFailureAlert step (which sends via ntfyNotify), not
+// echoed into a log nobody opens. cdFailureAlert arrived in lib-v1.24.0 (#665).
+// It names the stage that failed, says whether the new version is live (a failed
+// 'Integration Tests' stage means the deploy already happened: this model has no
+// promotion step to withhold), and counts consecutive failed runs, so seven reds
+// in a row read differently from one. Best-effort by design: a notification never
+// fails or masks the build (see cdFailureAlert.groovy, ntfyNotify.groovy).
+@Library('mikesoft-pipeline@lib-v1.24.0') _
+
+pipeline {
+  // cd pod template: jnlp + tools (kubectl/helm/git; also openssl/curl for
+  // apply.sh's cert-promote + health steps) — #97.
+  // No pipeline-level agent (#651): the 'CD' stage below allocates the pod,
+  // because a stage-level timeout wraps the wait for its agent while a
+  // pipeline-level one only starts once the agent is up. Without this a
+  // build whose pod never comes waits in the queue forever. See
+  // dev-docs/service-onboarding.md, "Agent-start timeout".
+  agent none
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '25'))
+    // mm-bot (header, 2): nothing from this repository reaches the cd pod.
+    skipDefaultCheckout()
+  }
+
+  parameters {
+    // CUSTOMISE defaults per service. SERVICE_NAME is the repo name AND the
+    // mikesoft-k8s dir AND the target namespace.
+    string(name: 'SERVICE_NAME', defaultValue: 'mm-bot',
+           description: 'Repo name = mikesoft-k8s manifest dir = target namespace')
+    string(name: 'IMAGE_TAG', defaultValue: '',
+           description: 'Unique image tag to deploy (passed by AG: <branch>-<YYYY-MM-DD>.<build>)')
+    string(name: 'K8S_MANIFEST_REPO', defaultValue: 'https://github.com/aliasmikesoft/mikesoft-k8s.git',
+           description: 'Repo holding the per-service manifests + apply.sh')
+    string(name: 'K8S_MANIFEST_REF', defaultValue: 'main',
+           description: 'Branch/ref of the manifests repo to deploy from')
+    string(name: 'INTEGRATION_TEST_JOB', defaultValue: '',
+           description: 'Optional job run against the namespace after deploy; empty skips it')
+  }
+
+  stages {
+    // The one stage that holds the pod (#651). Its timeout is activity-based:
+    // the build is aborted once the log has been silent for 20 minutes, which
+    // is what waiting for an agent that never comes looks like ("Still waiting
+    // to schedule task" prints once, then nothing). A running build keeps
+    // resetting that clock. This file has no hard pipeline-level timeout, so
+    // a build that keeps logging is unbounded, as before #651 - a plain stage timeout would
+    // cap the whole build at 20 minutes, since declarative cannot scope one
+    // to the allocation alone. post {} lives in here with the agent: under
+    // `agent none` a top-level post has no workspace to run in.
+    stage('CD') {
+      agent { label 'cd' }
+      options {
+        timeout(time: 20, unit: 'MINUTES', activity: true)
+      }
+      stages {
+
+        stage('Validate') {
+          steps {
+            script {
+              env.CD_STAGE = 'Validate'
+              if (!params.IMAGE_TAG?.trim()) {
+                error 'IMAGE_TAG is required — CD is normally triggered by AG, which passes it.'
+              }
+              // #181 (the #151 bug class, CD edition): on a job's FIRST build,
+              // params are NOT exposed as shell env vars — resolve the tag into
+              // env here (Groovy params are reliable) so the Deploy sh never
+              // sees an empty IMAGE_TAG and a config.sh :latest default can't
+              // hijack the deploy.
+              env.DEPLOY_TAG = params.IMAGE_TAG.trim()
+              currentBuild.description = "deploying ${params.SERVICE_NAME}:${params.IMAGE_TAG} to ns ${params.SERVICE_NAME}"
+            }
+          }
+        }
+
+        stage('Checkout manifests') {
+          steps {
+            script { env.CD_STAGE = 'Checkout manifests' }
+            // Fetch the central manifests repo into ./mikesoft-k8s using
+            // github-pat-userpass (username/password wrapping GITHUB_PAT,
+            // Contents:read #24 — the secret-text github-pat can't authenticate
+            // an HTTPS clone). No submodules needed for a service's apply.sh.
+            // (#205: named after the repo it clones, not the generic "k8s".)
+            dir('mikesoft-k8s') {
+              git url: params.K8S_MANIFEST_REPO,
+                  branch: params.K8S_MANIFEST_REF,
+                  credentialsId: 'github-pat-userpass'
+            }
+          }
+        }
+
+        stage('Deploy') {
+          steps {
+            script { env.CD_STAGE = 'Deploy' }
+            // apply.sh does the full apply -> cert-promote -> health-verify. It
+            // fails fast if the namespace secrets are missing (onboarding step).
+            container('tools') {
+              dir("mikesoft-k8s/${params.SERVICE_NAME}") {
+                sh '''
+                  test -x ./apply.sh || { echo "mikesoft-k8s/${SERVICE_NAME}/apply.sh missing or not executable — is the service onboarded in the manifests repo?"; exit 1; }
+                  test -n "${DEPLOY_TAG}" || { echo "DEPLOY_TAG empty — refusing to deploy (would fall back to :latest, #181)"; exit 1; }
+                  IMAGE_TAG="${DEPLOY_TAG}" ./apply.sh
+                '''
+              }
+            }
+          }
+        }
+      }
+
+      post {
+        failure {
+          // Library step (mikesoft-jenkins#641/#643): names env.CD_STAGE, says whether the new
+          // version is live, counts the streak. Pass liveStages: [...] if your post-deploy stage
+          // is not called 'Integration Tests'. Never masks this failure.
+          cdFailureAlert()
+        }
+      }
+    }
+
+    // Outside the 'CD' stage on purpose (#653 review). The build step needs no
+    // agent, so the cd pod is released while the suite runs instead of being
+    // held while it waits (the hold-and-wait in #675). It also keeps the wait
+    // out of the activity timeout: this step logs nothing until the downstream
+    // job ends, and mikesoft-auth's suite runs for ~27 minutes. The downstream
+    // job's own timeouts bound it.
+    stage('Integration Tests') {
+      when { expression { params.INTEGRATION_TEST_JOB?.trim() } }
+      steps {
+        // Run the integration suite against the just-deployed namespace; a
+        // failure fails THIS build (propagate: true).
+        script {
+          env.CD_STAGE = 'Integration Tests'
+          def result = build job: params.INTEGRATION_TEST_JOB,
+                             parameters: [
+                               string(name: 'SERVICE_NAME',     value: params.SERVICE_NAME),
+                               string(name: 'TARGET_NAMESPACE',  value: params.SERVICE_NAME),
+                               string(name: 'IMAGE_TAG',         value: params.IMAGE_TAG)
+                             ],
+                             propagate: true,
+                             wait: true
+          echo "Integration tests passed: ${result.absoluteUrl}"
+        }
+      }
+      post {
+        failure {
+          // cdFailureAlert writes and runs a script, so it needs a workspace:
+          // a short-lived cd pod. A hard 20-minute timeout, not the activity one:
+          // if no pod comes, the alert is dropped and the build stays FAILURE.
+          timeout(time: 20, unit: 'MINUTES') {
+            node('cd') {
+              cdFailureAlert()
+            }
+          }
+        }
+      }
+    }
+  }
+
+  post {
+    // No workspace needed: these only set the description and echo.
+    success {
+      script { currentBuild.description = "✅ ${params.SERVICE_NAME}:${params.IMAGE_TAG} live in ns ${params.SERVICE_NAME}" }
+      echo "NOTIFY: ${params.SERVICE_NAME} deployed — ${params.IMAGE_TAG}"
+    }
+  }
+}

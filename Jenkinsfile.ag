@@ -1,0 +1,365 @@
+// AG for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
+// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at 2b35ef4 (#795, #800).
+//
+// Upstream's code is not trusted (owner decision 2026-12-18, #5): a Dockerfile RUN step is
+// arbitrary code, so the images are built in a credential-free pod and pushed from a separate
+// pod that never checks the repository out. The template's header (kept below) says what runs
+// where; dev-docs/security/untrusted-ci.md in mikesoft-jenkins has the threat model.
+//
+// Everything from @Library on is the template's code; only the values the template marks
+// CUSTOMISE differ: the upstream trigger, SERVICE_NAME, IMAGE_SPECS, BUILD_ARGS and
+// IMAGE_ALLOWLIST. ci/tests/pipelines.tests.sh checks that against a hash of the template's code.
+//
+// The four images, one tag (the Host, bridge and sandbox share tokens and a protocol, so the set
+// deploys together), context = repo root:
+//   mm-bot-host     src/RockBot.Host/Dockerfile
+//   mm-bot-bridge   src/RockBot.Bridge/Dockerfile
+//   mm-bot-sandbox  src/RockBot.Sandbox/Dockerfile
+//   mm-bot-web      servers/RockBot.Web/Dockerfile
+// Not built: tools/RockBot.TestA2A and tools/RockBot.TestMcp (upstream's scenario fixtures) and
+// ui/RockBot.Ui (the Blazor UI; owner decision, #5). ci/tests/pipelines.tests.sh fails CI on any
+// other Dockerfile, so a new one from upstream is decided on the sync PR.
+//
+// BUILD_ARGS: DOTNET_REGISTRY is the read-only pull proxy in front of the mesh mirror
+// (mikesoft-k8s#901/#903), the value mikesoft-jenkins#802 specifies. This AG cannot pull through
+// it until #802 lands (policy 07 egress and Kaniko's --insecure-registry for that host), and the
+// Dockerfiles read the argument only once #1 merges. A changed parameter default applies from the
+// build AFTER the one that declares it: run the first AG build by hand once the job has
+// registered its parameters, and check the Kaniko log shows the proxy.
+//
+// DEPLOY_ENABLED defaults to false (the template's): nothing reaches CD until someone turns it on,
+// after mikesoft-k8s/mm-bot/apply.sh exists (mikesoft-k8s#824). No release tagging (the template
+// has none: it would need a GitHub token after the build).
+//
+// TRIVY GATE (decision, #3): the four images gate as ONE set, as the template does. A fixable
+// CRITICAL in any of them fails the build before the handoff, so nothing deploys for that commit
+// and the running set stays. Not per image: the set only deploys whole. No .trivyignore in this
+// repository: it is public, and an entry names an unpatched CVE in a running image; the template
+// refuses one in the scan directory anyway. Trivy sees the web image's Ubuntu packages, the
+// Playwright driver's node packages and the .NET dependencies, but not the Chromium binary itself
+// (measured with Trivy 0.77.0; mikesoft-jenkins#794). A blocked build goes to a private issue; the
+// fix is a rebuild or a Playwright bump. Reverse: gate per image here.
+//
+// ---------------------------------------------------------------------------------------------
+// The template's own header follows.
+//
+// Multi-image artifact generation (AG) for code written outside the mesh
+// (#795). First consumer: aliasmikesoft/mm-bot, a public fork whose upstream
+// syncs bring upstream's Dockerfiles (owner decision 2026-12-18, mm-bot#5).
+//
+// SAME CONTRACT as multi-image-ag.Jenkinsfile: IMAGE_SPECS, BUILD_ARGS, one
+// shared tag <branch>-<YYYY-MM-DD>.<build>, every image scanned, the set gates
+// together. What differs is WHERE each step runs, because a Dockerfile RUN
+// step is arbitrary code:
+//
+//   1. 'Build' on ag-untrusted-build: jnlp + kaniko. No credential is mounted
+//      or bound there: the repo (public) is checked out WITHOUT the job's
+//      GitHub credential, and the pod has no ServiceAccount token. Public 443
+//      only. Kaniko builds every image --no-push into one OCI layout, outside
+//      the build context, and records each digest. It pulls base images
+//      anonymously, so the base registry (a BUILD_ARGS value) must be one this
+//      pod can reach without a credential. For mm-bot that is the read-only
+//      pull proxy to the mesh mirror, mikesoft-k8s#901; until it exists, only
+//      a public registry works. No --cache: the layer cache is a registry repo
+//      every service shares.
+//   2. The layout and digests leave the pod as a stash. The pod is deleted
+//      when the stage ends (podRetention: never).
+//   3. 'Publish' on ag-untrusted-publish: the registry credential, and NO
+//      checkout of the repository (skipDefaultCheckout, and no checkout step).
+//      The stash is NOT trusted data: the jnlp that made it shares a writable
+//      volume with root RUN steps. So the publish jnlp extracts it with the
+//      controller's untar checks on (JAVA_OPTS in the pod template), into
+//      in/, and nothing else is accepted there; regctl refuses symlinks and
+//      malformed digests (a second line, after extraction); only names in
+//      IMAGE_ALLOWLIST are pushed; the pushed digest is checked against the
+//      built one; and trivyScan runs in a separate, empty directory with its
+//      config file pinned, so no .trivyignore or trivy.yaml from the stash
+//      can reach it.
+//
+// Why two pods: measured 2026-12-18, a process a RUN step starts with
+// `setsid -f` outlives the Kaniko executor in a long-lived kaniko container.
+// In one pod it would share the workspace with every later step, and could
+// rewrite the durable-task scripts the credentialed containers then execute.
+//
+// NOT HERE, on purpose:
+//   - tagReleasedCommit: a release tag needs a GitHub token in the pod after
+//     the build. The image tag already names the build (Gonzo, #793 B1).
+//   - verifyImageDoesNotContain, the boot test: add them to the Publish stage
+//     if a consumer needs them; both run on pushed images, not on the repo.
+//
+// DEPLOY_ENABLED defaults to false: nothing an upstream sync brings reaches
+// CD until someone turns it on for the job.
+//
+// Threat model and what remains: dev-docs/security/untrusted-ci.md.
+
+@Library('mikesoft-pipeline@lib-v1.24.0') _
+
+// #208: Groovy-CPS doesn't support the spread-dot operator inside script{}.
+@NonCPS
+List<String> parseImageSpecs(String raw) {
+    return raw.split('\n').collect { it.trim() }.findAll { it && !it.startsWith('#') }
+}
+
+pipeline {
+  // No pipeline-level agent (#651): each stage allocates its own pod, and a
+  // stage-level timeout wraps the wait for it.
+  agent none
+
+  triggers {
+    // CUSTOMISE: your service's CI job path (multibranch main, #143).
+    upstream(upstreamProjects: 'ci-pipelines/mm-bot/main',
+             threshold: hudson.model.Result.SUCCESS)
+  }
+
+  options {
+    timestamps()
+    disableConcurrentBuilds()
+    buildDiscarder(logRotator(numToKeepStr: '25'))
+    // No implicit `checkout scm` anywhere: it would hand the job's GitHub
+    // credential to the build pod, and the Publish pod must never check the
+    // repository out at all.
+    skipDefaultCheckout()
+  }
+
+  parameters {
+    string(name: 'SERVICE_NAME', defaultValue: 'mm-bot',
+           description: 'Repo name = CD job path = mikesoft-k8s dir = namespace')
+    text(name: 'IMAGE_SPECS', defaultValue: '''mm-bot-host=src/RockBot.Host/Dockerfile
+mm-bot-bridge=src/RockBot.Bridge/Dockerfile
+mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile
+mm-bot-web=servers/RockBot.Web/Dockerfile''',
+         description: 'One <image-name>=<dockerfile-path>[@<context-dir>] per line; all images share this build\'s unique tag. Names must be in IMAGE_ALLOWLIST.')
+    text(name: 'BUILD_ARGS', defaultValue: 'DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com',
+         description: 'Optional. One KEY=VALUE per line, passed as --build-arg to every image\'s Kaniko run; empty = no build args')
+    string(name: 'GIT_SHA', defaultValue: '',
+           description: 'Commit to package (full or short SHA); empty = HEAD of checkout')
+    string(name: 'BRANCH_NAME', defaultValue: 'main',
+           description: 'Branch being packaged; slugified into the shared image tag')
+    booleanParam(name: 'DEPLOY_ENABLED', defaultValue: false,
+                 description: 'Hand the tag to cd-pipelines/<SERVICE_NAME> after a clean scan. Off by default for code from outside the mesh.')
+  }
+
+  environment {
+    REGISTRY = 'registry.k8s.mikesoft.io'
+    // CUSTOMISE: the only repositories this job may push to, space-separated.
+    // Not a parameter, so a rebuild with other parameters cannot widen it: the
+    // registry credential can push everywhere, IMAGE_SPECS is a parameter.
+    IMAGE_ALLOWLIST = 'mm-bot-host mm-bot-bridge mm-bot-sandbox mm-bot-web'
+  }
+
+  stages {
+    stage('Build (no credentials)') {
+      agent { label 'ag-untrusted-build' }
+      options {
+        timeout(time: 20, unit: 'MINUTES', activity: true)
+      }
+      stages {
+        stage('Checkout') {
+          steps {
+            script {
+              // The public repo, WITHOUT the job's credential (#795, Pepe B1):
+              // `checkout scm` would send the job's GitHub token (mesh-wide)
+              // to this pod's agent. Same remotes, refspecs, branches and
+              // extensions as `scm`, minus credentialsId.
+              def remotes = []
+              for (def c in scm.userRemoteConfigs) {
+                remotes << [url: c.url, name: c.name, refspec: c.refspec]
+              }
+              checkout([$class: 'GitSCM', branches: scm.branches,
+                        extensions: scm.extensions, userRemoteConfigs: remotes])
+              if (params.GIT_SHA?.trim()) {
+                sh "git checkout --detach ${params.GIT_SHA}"
+              }
+              env.SHORT_SHA  = sh(script: 'git rev-parse --short=8 HEAD', returnStdout: true).trim()
+              env.BUILD_DATE = sh(script: 'date +%Y-%m-%d', returnStdout: true).trim()
+              env.SAFE_BRANCH = params.BRANCH_NAME.replaceAll(/[^A-Za-z0-9_.-]/, '-')
+              env.IMAGE_TAG = "${env.SAFE_BRANCH}-${env.BUILD_DATE}.${env.BUILD_NUMBER}"
+              currentBuild.description = "packaging ${params.SERVICE_NAME} set @ ${env.IMAGE_TAG} (${env.SHORT_SHA})"
+              env.IMAGE_SPECS_RAW = params.IMAGE_SPECS
+              env.BUILD_ARGS_RAW = params.BUILD_ARGS ?: ''
+              // Outside the workspace, so it is never inside a build context
+              // (an upstream `COPY . .` would otherwise carry earlier images).
+              env.OCI_OUT = "${env.WORKSPACE_TMP ?: (env.WORKSPACE + '@tmp')}/oci-out"
+            }
+          }
+        }
+
+        stage('Build all images (Kaniko, no push)') {
+          steps {
+            // One exec for the whole loop (#214), as in multi-image-ag.
+            container('kaniko') {
+              sh '''
+                set --
+                while IFS= read -r arg; do
+                  arg="$(printf '%s' "$arg" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+                  case "$arg" in
+                    ''|'#'*) continue ;;
+                    =*)  echo "BUILD_ARGS: line '$arg' has an empty KEY" >&2; exit 1 ;;
+                    *=*) ;;
+                    *)   echo "BUILD_ARGS: line '$arg' is not KEY=VALUE (no '=')" >&2; exit 1 ;;
+                  esac
+                  set -- "$@" --build-arg "$arg"
+                done <<BUILD_ARGS_EOF
+$BUILD_ARGS_RAW
+BUILD_ARGS_EOF
+                rm -rf "$OCI_OUT"
+                mkdir -p "$OCI_OUT/digests"
+                echo "$IMAGE_SPECS_RAW" | while IFS= read -r spec; do
+                  spec="$(printf '%s' "$spec" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+                  case "$spec" in
+                    ''|'#'*) continue ;;
+                  esac
+                  name="${spec%%=*}"
+                  rest="${spec#*=}"
+                  case "$rest" in
+                    *@*) dockerfile="${rest%%@*}"; context="${rest#*@}" ;;
+                    *)   dockerfile="$rest"; context="." ;;
+                  esac
+                  echo "building $name from $dockerfile (context $context), no push"
+                  # One layout for the whole set, so shared base layers are
+                  # stashed once; each image is found again by its digest.
+                  /kaniko/executor --context "dir://$PWD/$context" --dockerfile "$dockerfile" \
+                    --no-push --oci-layout-path "$OCI_OUT/oci" \
+                    --digest-file "$OCI_OUT/digests/$name" \
+                    --cache=false \
+                    --snapshot-mode=redo --use-new-run \
+                    --image-fs-extract-retry=3 "$@"
+                  echo "built $name: $(cat "$OCI_OUT/digests/$name")"
+                done
+                # Kaniko writes layers 0600 as root; jnlp (uid 1000) stashes them.
+                chmod -R a+rX "$OCI_OUT"
+              '''
+            }
+            dir(env.OCI_OUT) {
+              stash name: 'oci-images', includes: 'oci/**,digests/**'
+            }
+          }
+        }
+      }
+    }
+
+    stage('Publish (credentials, no repository code)') {
+      agent { label 'ag-untrusted-publish' }
+      options {
+        timeout(time: 20, unit: 'MINUTES', activity: true)
+      }
+      stages {
+        stage('Push all images (regctl)') {
+          steps {
+            // Into its own directory: nothing from the stash lands where the
+            // scan runs. The untar checks themselves are the pod's JAVA_OPTS.
+            dir('in') {
+              unstash 'oci-images'
+            }
+            container('regctl') {
+              sh '''
+                # Second line, after extraction: exactly oci/ and digests/, no
+                # symlink anywhere (a symlink would make regctl read a file of
+                # THIS container, the credential, and push it as a blob).
+                top="$(ls -A in | sort | tr '\\n' ' ')"
+                if [ "$top" != "digests oci " ]; then
+                  echo "refusing: the stash holds '$top', expected 'digests oci '" >&2; exit 1
+                fi
+                if [ -n "$(find in -type l | head -n 1)" ]; then
+                  echo "refusing: the OCI layout contains a symlink" >&2
+                  find in -type l >&2
+                  exit 1
+                fi
+                echo "$IMAGE_SPECS_RAW" | while IFS= read -r spec; do
+                  spec="$(printf '%s' "$spec" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+                  case "$spec" in
+                    ''|'#'*) continue ;;
+                  esac
+                  name="${spec%%=*}"
+                  case "$name" in
+                    ''|*[!a-z0-9._-]*) echo "refusing: image name '$name' is not [a-z0-9._-]+" >&2; exit 1 ;;
+                  esac
+                  case " $IMAGE_ALLOWLIST " in
+                    *" $name "*) ;;
+                    *) echo "refusing: '$name' is not in IMAGE_ALLOWLIST ($IMAGE_ALLOWLIST)" >&2; exit 1 ;;
+                  esac
+                  digest="$(cat "./in/digests/$name")"
+                  case "$digest" in
+                    sha256:*) ;;
+                    *) echo "refusing: digest for $name is not sha256:<hex>" >&2; exit 1 ;;
+                  esac
+                  hex="${digest#sha256:}"
+                  if [ "${#hex}" -ne 64 ] || [ -n "$(printf '%s' "$hex" | tr -d '0-9a-f')" ]; then
+                    echo "refusing: digest for $name is not sha256:<64 hex>" >&2; exit 1
+                  fi
+                  ref="${REGISTRY}/${name}:${IMAGE_TAG}"
+                  regctl image copy "ocidir://$PWD/in/oci@${digest}" "$ref"
+                  pushed="$(regctl image digest "$ref")"
+                  if [ "$pushed" != "$digest" ]; then
+                    echo "refusing: $ref is $pushed, built $digest" >&2; exit 1
+                  fi
+                  echo "Pushed $ref ($digest)"
+                done
+              '''
+            }
+          }
+        }
+
+        stage('Scan all images (Trivy)') {
+          steps {
+            // trivyScan honours ./.trivyignore, and trivy reads ./trivy.yaml
+            // and ./trivy-secret.yaml: run it in a directory the stash never
+            // reached, refuse any of them if present, and pin the config file
+            // to nothing.
+            dir('scan') {
+              sh '''
+                for f in .trivyignore trivy.yaml trivy.yml trivy-secret.yaml; do
+                  if [ -e "$f" ] || [ -L "$f" ]; then
+                    echo "refusing: $PWD/$f exists" >&2; exit 1
+                  fi
+                done
+              '''
+              withEnv(['TRIVY_CONFIG=/dev/null']) {
+                script {
+                  def specs = parseImageSpecs(params.IMAGE_SPECS)
+                  for (spec in specs) {
+                    def name = spec.split('=', 2)[0].trim()
+                    container('trivy') {
+                      trivyScan("${env.REGISTRY}/${name}:${env.IMAGE_TAG}")
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      post {
+        // Handoff policy (#179) as in multi-image-ag, behind DEPLOY_ENABLED.
+        success {
+          script {
+            if (params.DEPLOY_ENABLED) {
+              build job: "cd-pipelines/${params.SERVICE_NAME}",
+                    parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)],
+                    wait: false
+              echo "Triggered cd-pipelines/${params.SERVICE_NAME} with IMAGE_TAG=${env.IMAGE_TAG}"
+            } else {
+              echo "DEPLOY_ENABLED is off: ${env.IMAGE_TAG} is pushed and scanned, and not handed to CD."
+            }
+          }
+        }
+        unstable {
+          script {
+            if (params.DEPLOY_ENABLED) {
+              build job: "cd-pipelines/${params.SERVICE_NAME}",
+                    parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)],
+                    wait: false
+              echo "UNSTABLE handoff (#179): HIGH CVE(s) flagged — deploying ${env.IMAGE_TAG} anyway per the gate-6 policy; the 7-day exception clock is running (dev-docs/security/image-scanning.md). Triggered cd-pipelines/${params.SERVICE_NAME}."
+            } else {
+              echo "DEPLOY_ENABLED is off: ${env.IMAGE_TAG} is pushed (HIGH CVEs flagged), and not handed to CD."
+            }
+          }
+        }
+        failure {
+          echo 'AG failed — CD was not triggered, so nothing deploys for this commit.'
+        }
+      }
+    }
+  }
+}
