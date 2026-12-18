@@ -1,12 +1,15 @@
 # The sandbox: a shell and the workspace, with no credentials. Build from the repository root:
 #   docker build -t rockbot-sandbox:dev -f src/RockBot.Sandbox/Dockerfile .
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# The registry the .NET images come from. Pass --build-arg DOTNET_REGISTRY=<host>/<path> to pull
+# them through a mirror; the default is Microsoft's own registry.
+ARG DOTNET_REGISTRY=mcr.microsoft.com
+FROM ${DOTNET_REGISTRY}/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY global.json Directory.Build.props ./
 COPY src/RockBot.Sandbox/ src/RockBot.Sandbox/
 RUN dotnet publish src/RockBot.Sandbox/RockBot.Sandbox.csproj -c Release -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0
+FROM ${DOTNET_REGISTRY}/dotnet/aspnet:10.0
 # The sandbox has no internet, so the document toolkit is baked in: pandoc, and Python libraries
 # for Word, Excel, PowerPoint and PDF (weasyprint is also pandoc's PDF engine; it needs pango).
 RUN apt-get update \

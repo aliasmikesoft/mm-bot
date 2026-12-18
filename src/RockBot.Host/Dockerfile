@@ -1,7 +1,10 @@
 # The Host: the kernel and the AG-UI channel. It holds no credentials: model calls go through the
 # bridge, commands through the sandbox. Build from the repository root (compose.yaml does this):
 #   docker build -t rockbot-host:dev -f src/RockBot.Host/Dockerfile .
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+# The registry the .NET images come from. Pass --build-arg DOTNET_REGISTRY=<host>/<path> to pull
+# them through a mirror; the default is Microsoft's own registry.
+ARG DOTNET_REGISTRY=mcr.microsoft.com
+FROM ${DOTNET_REGISTRY}/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY global.json Directory.Build.props ./
 COPY src/RockBot.Kernel/ src/RockBot.Kernel/
@@ -9,7 +12,7 @@ COPY src/RockBot.Llm.Anthropic/ src/RockBot.Llm.Anthropic/
 COPY src/RockBot.Host/ src/RockBot.Host/
 RUN dotnet publish src/RockBot.Host/RockBot.Host.csproj -c Release -o /app
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0
+FROM ${DOTNET_REGISTRY}/dotnet/aspnet:10.0
 RUN mkdir /data && chown app:app /data
 WORKDIR /app
 COPY --from=build /app .
