@@ -99,8 +99,11 @@ assert "no .runsettings file at the repository root (coverage scoping needs Fozz
 assert "no tracked .runsettings file anywhere in the repository" \
   bash -c "! git ls-files | grep -i '\.runsettings\$'"
 
-assert "no RunSettingsFilePath or VSTestSetting in any tracked .props, .targets or .csproj" \
-  bash -c "! git ls-files -z '*.props' '*.targets' '*.csproj' | xargs -0 -r grep -nE 'RunSettingsFilePath|VSTestSetting'"
+# Case-insensitive (MSBuild property names are), and .rsp too: Directory.Build.rsp passes
+# switches such as -p:VSTestSetting=... to every build, and VSTestCLIRunSettings carries run
+# settings inline.
+assert "no runsettings or VSTestSetting reference (any case) in any tracked .props, .targets, .csproj or .rsp" \
+  bash -c "! git ls-files -z '*.props' '*.targets' '*.csproj' '*.rsp' | xargs -0 -r grep -niE 'runsettings|VSTestSetting'"
 
 assert "the solution has MSTest projects for the targets file to reach (the check above is not vacuous)" \
   bash -c "grep -o 'Path=\"[^\"]*Tests\.csproj\"' '$SOLUTION' | grep -q ."
@@ -210,8 +213,8 @@ CI_CHANGE_3="        // mm-bot (header, 3): the fork's own pipeline checks. In j
 ci_as_template() {
   local t
   t="$(awk '/^@Library/{f=1} f' Jenkinsfile)" || return 1
-  t="$(drop_block "$t" "$CI_ANCHOR_2" "$CI_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared"; return 1; }
-  t="$(drop_block "$t" "$CI_ANCHOR_3" "$CI_CHANGE_3")" || { echo "change 3 is not exactly as declared, where declared"; return 1; }
+  t="$(drop_block "$t" "$CI_ANCHOR_2" "$CI_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared" >&2; return 1; }
+  t="$(drop_block "$t" "$CI_ANCHOR_3" "$CI_CHANGE_3")" || { echo "change 3 is not exactly as declared, where declared" >&2; return 1; }
   printf '%s\n' "$t" | sed "s/defaultValue: 'RockBot.slnx',/defaultValue: 'MyService.sln',/"
 }
 # The fork's CD with its two changes (Jenkinsfile.cd header) taken back out.
@@ -223,7 +226,7 @@ CD_CHANGE_2="    // mm-bot (header, 2): nothing from this repository reaches the
 cd_as_template() {
   local t
   t="$(awk '/^@Library/{f=1} f' Jenkinsfile.cd)" || return 1
-  t="$(drop_block "$t" "$CD_ANCHOR_2" "$CD_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared"; return 1; }
+  t="$(drop_block "$t" "$CD_ANCHOR_2" "$CD_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared" >&2; return 1; }
   printf '%s\n' "$t" | sed "s/name: 'SERVICE_NAME', defaultValue: 'mm-bot',/name: 'SERVICE_NAME', defaultValue: 'my-service',/"
 }
 # The fork's AG with its CUSTOMISE values put back to the template's.
