@@ -28,10 +28,12 @@
 // deploys for that commit and the running set stays. Not per image: the set only deploys whole,
 // so passing three images would deploy nothing, and passing a flagged web image would deploy the
 // vulnerable one. No .trivyignore in this repo: it is public, and an ignore entry names an
-// unpatched CVE in a running image (the CVE-report rule, mikesoft-jenkins#784). A fixable
-// CRITICAL in the web image's Chromium layer (the packages `playwright install --with-deps`
-// adds, or the Playwright driver) is handled as a blocked build: the finding goes to a private
-// issue, and the fix is a rebuild once the base image or package is fixed, or a Playwright bump
+// unpatched CVE in a running image (the CVE-report rule, mikesoft-jenkins#784). In the web image
+// Trivy sees the Ubuntu packages (including the libraries `playwright install --with-deps` adds),
+// the Playwright driver's node packages and the .NET dependencies; it does not inventory the
+// Chromium binary itself (measured with Trivy 0.77.0; that gap is mikesoft-jenkins#794). A fixable
+// CRITICAL in any of those is handled as a blocked build: the finding goes to a private issue,
+// and the fix is a rebuild once the base image or package is fixed, or a Playwright bump
 // (upstream's, synced, or a fork change like #1's). HIGH stays UNSTABLE and still deploys, as
 // everywhere in the mesh. Reverse: gate per image here, or read an ignore file from outside this
 // repository.
