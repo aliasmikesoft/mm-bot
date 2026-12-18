@@ -105,6 +105,19 @@ assert "every Dockerfile in IMAGE_SPECS exists in the repository" \
 assert "the Dockerfiles named are the ones #3 lists" \
   test "$(printf '%s\n' "$SPECS" | sort | tr '\n' ' ')" = "mm-bot-bridge=src/RockBot.Bridge/Dockerfile mm-bot-host=src/RockBot.Host/Dockerfile mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile mm-bot-web=servers/RockBot.Web/Dockerfile "
 
+# Upstream adds containers (MarimerLLC/rockbot#967 added ui/RockBot.Ui after #3 was written). A
+# Dockerfile AG neither builds nor lists here fails the sync PR that brings it, so whether the mesh
+# builds and deploys it is decided then, not found missing after a deploy.
+NOT_BUILT="tools/RockBot.TestA2A/Dockerfile tools/RockBot.TestMcp/Dockerfile" # upstream's scenario fixtures (#3)
+unaccounted_dockerfiles() {
+  git ls-files '*Dockerfile' | while IFS= read -r f; do
+    case " $NOT_BUILT " in *" $f "*) continue ;; esac
+    printf '%s\n' "$SPECS" | grep -q "=$f\(@\|$\)" || echo "$f is neither in IMAGE_SPECS nor in NOT_BUILT"
+  done
+}
+assert "every Dockerfile in the repository is built by AG or listed as not built" \
+  bash -c "out=\"\$(SPECS='$SPECS'; NOT_BUILT='$NOT_BUILT'; $(declare -f unaccounted_dockerfiles); unaccounted_dockerfiles)\"; [ -z \"\$out\" ] || { echo \"\$out\"; exit 1; }"
+
 assert "AG passes the mesh mirror as DOTNET_REGISTRY (#1)" \
   test "$(text_default Jenkinsfile.ag BUILD_ARGS)" = "" -a "$(param_default Jenkinsfile.ag BUILD_ARGS)" = "DOTNET_REGISTRY=registry.k8s.mikesoft.io/mirror/mcr.microsoft.com"
 
