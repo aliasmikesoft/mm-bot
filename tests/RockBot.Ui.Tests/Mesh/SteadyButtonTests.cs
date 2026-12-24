@@ -19,7 +19,7 @@ public sealed class SteadyButtonTests
         };
         var other = { closest: function () { return null; } };
         var performance = { now: function () { return clock; } };
-        var shown = [], timer = null;
+        var shown = [], timer = null, cleared = 0;
         var document = {
             activeElement: { tagName: 'BODY' },
             querySelectorAll: function (s) { watched = s; return [button]; },
@@ -29,7 +29,7 @@ public sealed class SteadyButtonTests
         var window = {
             requestAnimationFrame: function (f) { frame = f; },
             setTimeout: function (f) { timer = f; return 1; },
-            clearTimeout: function () { timer = null; },
+            clearTimeout: function () { cleared++; timer = null; },
             addEventListener: function (type, f, capture) { if (capture === true) handlers[type] = f; }
         };
         function at(ms) { clock = ms; var f = frame; frame = null; f(); }
@@ -110,9 +110,14 @@ public sealed class SteadyButtonTests
         engine.Execute("clock = 900; click(button);");
         Assert.Contains("not counted", Said());
 
+        engine.Execute("cleared = 0; clock = 1000; click(button);"); // again: the line stays its full time
+        Assert.AreEqual(1, engine.Evaluate("cleared").AsNumber());
+
         engine.Execute("timer();");
         Assert.AreEqual("", Said());
         Assert.AreEqual(1, engine.Evaluate("shown.length").AsNumber());
+        // It must never take a click meant for what is under it.
+        Assert.MatchesRegex(@"\.steady-notice \{[^}]*pointer-events: none;", File.ReadAllText(Path.Combine(Ui, "wwwroot", "css", "app.css")));
     }
 
     [TestMethod]
