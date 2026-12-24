@@ -10,7 +10,7 @@
 // CUSTOMISE differ: the upstream trigger, SERVICE_NAME, IMAGE_SPECS, BUILD_ARGS and
 // IMAGE_ALLOWLIST. ci/tests/pipelines.tests.sh checks that against a hash of the template's code.
 //
-// The five images, one tag (the Host, bridge and sandbox share tokens and a protocol, so the set
+// The five images, one tag (the Host, bridge, sandbox and UI share tokens and a protocol, so the set
 // deploys together), context = repo root:
 //   mm-bot-host     src/RockBot.Host/Dockerfile
 //   mm-bot-bridge   src/RockBot.Bridge/Dockerfile

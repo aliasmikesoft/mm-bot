@@ -143,6 +143,25 @@ unaccounted_dockerfiles() {
 assert "every Dockerfile in the repository is built by AG or listed as not built" \
   bash -c "out=\"\$(SPECS='$SPECS'; NOT_BUILT='$NOT_BUILT'; $(declare -f unaccounted_dockerfiles); unaccounted_dockerfiles)\"; [ -z \"\$out\" ] || { echo \"\$out\"; exit 1; }"
 
+# An upstream sync that drops the argument from a Dockerfile would first fail in AG, after the merge
+# (#11): the untrusted build pod reaches the mirror proxy and not mcr.microsoft.com.
+unmirrored_dockerfiles() {
+  printf '%s\n' "$SPECS" | sed 's/^[^=]*=//; s/@.*//' | while IFS= read -r f; do
+    awk -v f="$f" '
+      toupper($1) == "ARG" && $2 == "DOTNET_REGISTRY=mcr.microsoft.com" && !froms { arg = 1 }
+      toupper($1) == "FROM" {
+        froms++; image = $2; for (i = 2; image ~ /^--/; ) image = $(++i)
+        if (index(image, "${DOTNET_REGISTRY}/") != 1 && !(tolower(image) in stages)) print f ": FROM " image " does not use DOTNET_REGISTRY"
+        if (tolower($(NF - 1)) == "as") stages[tolower($NF)] = 1
+      }
+      END { if (!arg) print f ": no ARG DOTNET_REGISTRY=mcr.microsoft.com before the first FROM"
+            if (!froms) print f ": no FROM line" }' "$f"
+  done
+}
+UNMIRRORED="$(unmirrored_dockerfiles)"
+assert "every image AG builds takes its base images through DOTNET_REGISTRY (#11)${UNMIRRORED:+: $UNMIRRORED}" \
+  test -z "$UNMIRRORED"
+
 assert "AG passes the read-only mirror proxy as DOTNET_REGISTRY (#1, mikesoft-jenkins#802)" \
   test "$(text_default Jenkinsfile.ag BUILD_ARGS)" = "" -a "$(param_default Jenkinsfile.ag BUILD_ARGS)" = "DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com"
 
