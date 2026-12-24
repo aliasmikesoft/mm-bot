@@ -139,6 +139,13 @@ public static class SafeMarkdownRenderer
         // allowlists — strip it explicitly even though it isn't on by default.
         s.AllowedTags.Remove("foreignObject");
 
+        // Fork change (aliasmikesoft/mm-bot): a reply is text, not a form. The only control it may
+        // hold is a task list's checkbox (made one in PostProcessNode below).
+        foreach (var tag in new[] { "form", "button", "select", "option", "optgroup", "datalist", "textarea", "keygen" })
+            s.AllowedTags.Remove(tag);
+        foreach (var attribute in new[] { "list", "accesskey", "contenteditable" })
+            s.AllowedAttributes.Remove(attribute);
+
         // ── Attributes ────────────────────────────────────────────────────
         s.AllowedAttributes.Add("style");
         s.AllowedAttributes.Add("class");
@@ -216,6 +223,11 @@ public static class SafeMarkdownRenderer
         // A link opens in a new tab: following one in this tab would end the chat's live view.
         s.PostProcessNode += (_, e) =>
         {
+            if (e.Node is AngleSharp.Dom.IElement { LocalName: "input" } input)
+            {
+                input.SetAttribute("type", "checkbox");
+                input.SetAttribute("disabled", "");
+            }
             if (e.Node is AngleSharp.Dom.IElement { LocalName: "a" } a && a.HasAttribute("href"))
             {
                 a.SetAttribute("target", "_blank");

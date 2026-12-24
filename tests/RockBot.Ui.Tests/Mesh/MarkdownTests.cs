@@ -22,6 +22,39 @@ public sealed class MarkdownTests
         Assert.DoesNotContain(forbidden, SafeMarkdownRenderer.RenderSafe(markdown));
 
     [TestMethod]
+    [DataRow("before <select><option>x</option></select> after", "<select")]
+    [DataRow("before <textarea>x</textarea> after", "<textarea")]
+    [DataRow("before <form><button>x</button></form> after", "<form")]
+    [DataRow("before <button>x</button> after", "<button")]
+    [DataRow("before <datalist id=\"d\"><option>x</option></datalist> after", "<datalist")]
+    [DataRow("before <input type=\"date\"> after", "date")]
+    [DataRow("before <input list=\"d\"> after", "list=")]
+    [DataRow("before <b accesskey=\"a\" contenteditable>x</b> after", "accesskey")]
+    [DataRow("before <b accesskey=\"a\" contenteditable>x</b> after", "contenteditable")]
+    public void AReplyHoldsNoFormControls(string markdown, string forbidden)
+    {
+        var html = SafeMarkdownRenderer.RenderSafe(markdown);
+
+        Assert.DoesNotContain(forbidden, html);
+        Assert.Contains("before", html);
+        Assert.Contains("after", html);
+    }
+
+    [TestMethod]
+    [DataRow("- [x] done", true)]
+    [DataRow("- [ ] to do", false)]
+    [DataRow("<input>", false)]
+    [DataRow("<input type=\"text\">", false)]
+    public void ATaskListKeepsItsCheckbox(string markdown, bool ticked)
+    {
+        var html = SafeMarkdownRenderer.RenderSafe(markdown);
+
+        Assert.Contains("type=\"checkbox\"", html);
+        Assert.Contains("disabled", html);
+        Assert.AreEqual(ticked, html.Contains("checked", StringComparison.Ordinal));
+    }
+
+    [TestMethod]
     [DataRow("<folder>", "folder")]
     [DataRow("</b>", "b")]
     [DataRow("<!-- note -->", null)]

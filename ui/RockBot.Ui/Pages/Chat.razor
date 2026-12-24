@@ -301,7 +301,7 @@
         {
             @* The in-page confirmation for Remove (conversation removal): the page asks, Remove
                and Cancel answer — never a browser dialog. *@
-            <div class="remove-confirm" role="alert">
+            <div class="remove-confirm" role="alert" data-steady>
                 <span class="remove-confirm-text">Remove this conversation?</span>
                 <button type="button" class="btn btn-sm btn-danger" @onclick="ConfirmRemoveAsync">Remove</button>
                 <button type="button" class="btn btn-sm btn-secondary" @onclick="CancelRemove">Cancel</button>
