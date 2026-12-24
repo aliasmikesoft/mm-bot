@@ -29,8 +29,9 @@
 // build AFTER the one that declares it: run the first AG build by hand once the job has
 // registered its parameters, and check the Kaniko log shows the proxy.
 //
-// DEPLOY_ENABLED defaults to true, where the template (and its description below) has false: mikesoft-k8s/mm-bot/apply.sh exists
-// (mikesoft-k8s#824), so a build of main that passes the scan deploys. What an upstream sync brings
+// DEPLOY_ENABLED defaults to true, where the template (and its description below) has false:
+// mikesoft-k8s/mm-bot/apply.sh exists (mikesoft-k8s#824), so a build whose scan finds no fixable
+// CRITICAL deploys; HIGH findings are reported and deploy (#179). What an upstream sync brings
 // deploys too, once its pull request is reviewed and merged. To stop deploys, set it back to false;
 // a changed default applies from the build AFTER the one that declares it. No release tagging (the
 // template has none: it would need a GitHub token after the build).

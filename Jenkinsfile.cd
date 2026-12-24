@@ -3,8 +3,7 @@
 //
 // AG (Jenkinsfile.ag) builds the five images (mm-bot-host, mm-bot-bridge, mm-bot-sandbox,
 // mm-bot-web, mm-bot-ui) under ONE tag and hands that tag here; mikesoft-k8s/mm-bot/apply.sh deploys the set
-// together. Not live yet: apply.sh does not exist (aliasmikesoft/mikesoft-k8s#824), and
-// Jenkinsfile.ag's DEPLOY_ENABLED defaults to false, so AG never starts this job.
+// together (aliasmikesoft/mikesoft-k8s#824). AG starts this job while its DEPLOY_ENABLED is on.
 //
 // What differs from the template (ci/tests/pipelines.tests.sh checks the rest against a hash of
 // the template's code, from @Library to the end):
