@@ -622,6 +622,13 @@ button.activity-icon:not(.active):focus-visible,
     contain: paint;
 }
 
+/* So a table or chart wider than its box is scrolled to, not cut off. */
+.message-content,
+.saved-view-content,
+.mcp-question-message {
+    overflow-x: auto;
+}
+
 .message-content {
     line-height: var(--rb-leading-normal);
 }

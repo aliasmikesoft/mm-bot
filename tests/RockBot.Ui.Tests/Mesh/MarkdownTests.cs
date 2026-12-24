@@ -43,6 +43,13 @@ public sealed class MarkdownTests
         Assert.Contains(kept, html);
     }
 
+    [TestMethod]
+    [DataRow("<details name=\"a\"><summary>More</summary>text</details>", "<details><summary>More</summary>text</details>")]
+    [DataRow("<label for=\"a\">x</label>", "<label>x</label>")]
+    [DataRow("<a name=\"a\">x</a>", "<a>x</a>")]
+    public void AReplyCarriesNoNameOrFor(string markdown, string expected) =>
+        Assert.Contains(expected, SafeMarkdownRenderer.RenderSafe(markdown));
+
     /// <summary>The boxes come from the pages themselves, so a new place that renders agent text is caught.</summary>
     [TestMethod]
     public void EveryBoxOfRenderedTextKeepsItsPaintingInside()
@@ -53,16 +60,20 @@ public sealed class MarkdownTests
         Assert.IsNotNull(root);
         var ui = Path.Combine(root.FullName, "ui", "RockBot.Ui");
 
-        // RbIcon renders the UI's own icons, not agent text.
-        var lines = new[] { "Components", "Pages" }
-            .SelectMany(folder => Directory.GetFiles(Path.Combine(ui, folder), "*.razor", SearchOption.AllDirectories))
-            .Where(file => Path.GetFileName(file) != "RbIcon.razor")
-            .SelectMany(File.ReadLines)
-            .Where(line => line.Contains("(MarkupString)", StringComparison.Ordinal))
+        // RbIcon renders the UI's own icons, not agent text. Comments may name the type.
+        var sources = new[] { "*.razor", "*.cs" }
+            .SelectMany(pattern => Directory.GetFiles(ui, pattern, SearchOption.AllDirectories))
+            .Where(file => !Regex.IsMatch(Path.GetRelativePath(ui, file), @"^(bin|obj)[\\/]") && Path.GetFileName(file) != "RbIcon.razor")
+            .Select(file => Regex.Replace(File.ReadAllText(file), @"@\*.*?\*@|^\s*//.*?$", "", RegexOptions.Singleline | RegexOptions.Multiline))
             .ToList();
-        var boxes = lines.Select(line => Regex.Match(line, "<div class=\"([a-z-]+)\">@\\(\\(MarkupString\\)").Groups[1].Value).ToList();
-        var css = File.ReadAllText(Path.Combine(ui, "wwwroot", "css", "app.css"));
-        var contained = Regex.Match(css, @"((?:\.[a-z-]+,?\s+)+)\{\s*contain: paint;\s*\}").Groups[1].Value
+        var boxes = sources.SelectMany(text => Regex.Matches(text, "<div class=\"([a-z-]+)\">@\\(\\(MarkupString\\)"))
+            .Select(match => match.Groups[1].Value).ToList();
+        Assert.HasCount(sources.Sum(text => Regex.Count(text, @"\bMarkupString\b")), boxes, "raw markup outside a box this test knows");
+
+        var css = Regex.Replace(File.ReadAllText(Path.Combine(ui, "wwwroot", "css", "app.css")), @"/\*.*?\*/", "", RegexOptions.Singleline);
+        Assert.AreEqual(1, Regex.Count(css, @"\bcontain\s*:"), "a second rule could turn containment off");
+        Assert.DoesNotContain("display: contents", css);
+        var contained = Regex.Match(css, @"(?<=\}\s*)((?:\.[a-z-]+,?\s+)+)\{\s*contain: paint;\s*\}").Groups[1].Value
             .Split([',', ' ', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
 
         Assert.IsNotEmpty(boxes);
