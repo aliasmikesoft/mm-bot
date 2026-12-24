@@ -614,6 +614,21 @@ button.activity-icon:not(.active):focus-visible,
 
 /* ── Message content (rendered markdown) ───────────────────────────────── */
 
+/* Fork change (aliasmikesoft/mm-bot): rendered agent text paints only inside its own box.
+   MarkdownTests checks that every such box is listed. */
+.message-content,
+.saved-view-content,
+.mcp-question-message {
+    contain: paint;
+}
+
+/* So a table or chart wider than its box is scrolled to, not cut off. */
+.message-content,
+.saved-view-content,
+.mcp-question-message {
+    overflow-x: auto;
+}
+
 .message-content {
     line-height: var(--rb-leading-normal);
 }
@@ -3046,4 +3061,28 @@ body.dark-mode .approval-error { color: var(--rb-danger-fg-dark); }
     .status-row.renaming > #new-chat,
     .status-row.renaming > #approvals-button,
     .status-row.renaming > .conn-pill { display: none; }
+}
+
+/* Fork addition (aliasmikesoft/mm-bot): js/steady-buttons.js says here that a click was not counted. */
+.steady-notice {
+    position: fixed;
+    left: 0;
+    right: 0;
+    width: fit-content;
+    margin: 0 auto;
+    bottom: 0.25rem; /* over the message box, not over a card's buttons */
+    z-index: 2000;
+    max-width: min(90vw, 32rem);
+    padding: 0.6rem 1rem;
+    border-radius: 6px;
+    background: #1f2328;
+    color: #fff;
+    font-size: 0.9rem;
+    text-align: center;
+    pointer-events: none;
+}
+
+/* Not display: none: a screen reader must know the region before its first message. */
+.steady-notice:empty {
+    padding: 0;
 }
