@@ -10,15 +10,17 @@
 // CUSTOMISE differ: the upstream trigger, SERVICE_NAME, IMAGE_SPECS, BUILD_ARGS and
 // IMAGE_ALLOWLIST. ci/tests/pipelines.tests.sh checks that against a hash of the template's code.
 //
-// The four images, one tag (the Host, bridge and sandbox share tokens and a protocol, so the set
+// The five images, one tag (the Host, bridge and sandbox share tokens and a protocol, so the set
 // deploys together), context = repo root:
 //   mm-bot-host     src/RockBot.Host/Dockerfile
 //   mm-bot-bridge   src/RockBot.Bridge/Dockerfile
 //   mm-bot-sandbox  src/RockBot.Sandbox/Dockerfile
 //   mm-bot-web      servers/RockBot.Web/Dockerfile
-// Not built: tools/RockBot.TestA2A and tools/RockBot.TestMcp (upstream's scenario fixtures) and
-// ui/RockBot.Ui (the Blazor UI; owner decision, #5). ci/tests/pipelines.tests.sh fails CI on any
-// other Dockerfile, so a new one from upstream is decided on the sync PR.
+//   mm-bot-ui       ui/RockBot.Ui/Dockerfile
+// The web UI is built since upstream retired the Host's own chat page (MarimerLLC/rockbot#1012;
+// owner decision 2026-12-24, #5). Not built: tools/RockBot.TestA2A and tools/RockBot.TestMcp
+// (upstream's scenario fixtures). ci/tests/pipelines.tests.sh fails CI on any other Dockerfile, so
+// a new one from upstream is decided on the sync PR.
 //
 // BUILD_ARGS: DOTNET_REGISTRY is the read-only pull proxy in front of the mesh mirror
 // (mikesoft-k8s#901/#903), the value mikesoft-jenkins#802 specifies. This AG cannot pull through
@@ -31,7 +33,7 @@
 // after mikesoft-k8s/mm-bot/apply.sh exists (mikesoft-k8s#824). No release tagging (the template
 // has none: it would need a GitHub token after the build).
 //
-// TRIVY GATE (decision, #3): the four images gate as ONE set, as the template does. A fixable
+// TRIVY GATE (decision, #3): the five images gate as ONE set, as the template does. A fixable
 // CRITICAL in any of them fails the build before the handoff, so nothing deploys for that commit
 // and the running set stays. Not per image: the set only deploys whole. No .trivyignore in this
 // repository: it is public, and an entry names an unpatched CVE in a running image; the template
@@ -127,7 +129,8 @@ pipeline {
     text(name: 'IMAGE_SPECS', defaultValue: '''mm-bot-host=src/RockBot.Host/Dockerfile
 mm-bot-bridge=src/RockBot.Bridge/Dockerfile
 mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile
-mm-bot-web=servers/RockBot.Web/Dockerfile''',
+mm-bot-web=servers/RockBot.Web/Dockerfile
+mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
          description: 'One <image-name>=<dockerfile-path>[@<context-dir>] per line; all images share this build\'s unique tag. Names must be in IMAGE_ALLOWLIST.')
     text(name: 'BUILD_ARGS', defaultValue: 'DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com',
          description: 'Optional. One KEY=VALUE per line, passed as --build-arg to every image\'s Kaniko run; empty = no build args')
@@ -144,7 +147,7 @@ mm-bot-web=servers/RockBot.Web/Dockerfile''',
     // CUSTOMISE: the only repositories this job may push to, space-separated.
     // Not a parameter, so a rebuild with other parameters cannot widen it: the
     // registry credential can push everywhere, IMAGE_SPECS is a parameter.
-    IMAGE_ALLOWLIST = 'mm-bot-host mm-bot-bridge mm-bot-sandbox mm-bot-web'
+    IMAGE_ALLOWLIST = 'mm-bot-host mm-bot-bridge mm-bot-sandbox mm-bot-web mm-bot-ui'
   }
 
   stages {

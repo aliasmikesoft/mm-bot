@@ -3,7 +3,7 @@
 #
 # The fork follows an active upstream that renames things (MiniRockBot -> RockBot,
 # MarimerLLC/rockbot#962). Jenkinsfile and Jenkinsfile.ag name upstream paths: the solution and
-# four Dockerfiles. If an upstream sync moves one, this suite fails the sync PR's CI, instead of
+# five Dockerfiles. If an upstream sync moves one, this suite fails the sync PR's CI, instead of
 # the AG build after it merges. It also pins the defaults #3 decided (DEPLOY_ENABLED off, the
 # mirror build argument), checks that both pipelines still run on mikesoft-jenkins' isolated
 # templates for untrusted code (#800) and differ from them only where they must, and keeps
@@ -111,8 +111,8 @@ assert "the solution has MSTest projects for the targets file to reach (the chec
 # --- Jenkinsfile.ag -----------------------------------------------------------------------------
 SPECS="$(text_default Jenkinsfile.ag IMAGE_SPECS)"
 NAMES="$(printf '%s\n' "$SPECS" | sed 's/=.*//' | sort | tr '\n' ' ')"
-assert "AG builds exactly the four images (got: $NAMES)" \
-  test "$NAMES" = "mm-bot-bridge mm-bot-host mm-bot-sandbox mm-bot-web "
+assert "AG builds exactly the five images (got: $NAMES)" \
+  test "$NAMES" = "mm-bot-bridge mm-bot-host mm-bot-sandbox mm-bot-ui mm-bot-web "
 
 missing_dockerfiles() {
   printf '%s\n' "$SPECS" | while IFS= read -r spec; do
@@ -126,14 +126,14 @@ missing_dockerfiles() {
 assert "every Dockerfile in IMAGE_SPECS exists in the repository" \
   bash -c "out=\"\$(SPECS='$SPECS'; $(declare -f missing_dockerfiles); missing_dockerfiles)\"; [ -z \"\$out\" ] || { echo \"\$out\"; exit 1; }"
 
-assert "the Dockerfiles named are the ones #3 lists" \
-  test "$(printf '%s\n' "$SPECS" | sort | tr '\n' ' ')" = "mm-bot-bridge=src/RockBot.Bridge/Dockerfile mm-bot-host=src/RockBot.Host/Dockerfile mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile mm-bot-web=servers/RockBot.Web/Dockerfile "
+assert "the Dockerfiles named are the ones #3 lists, and the web UI (#5)" \
+  test "$(printf '%s\n' "$SPECS" | sort | tr '\n' ' ')" = "mm-bot-bridge=src/RockBot.Bridge/Dockerfile mm-bot-host=src/RockBot.Host/Dockerfile mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile mm-bot-ui=ui/RockBot.Ui/Dockerfile mm-bot-web=servers/RockBot.Web/Dockerfile "
 
 # Upstream adds containers (MarimerLLC/rockbot#967 added ui/RockBot.Ui after #3 was written). A
 # Dockerfile AG neither builds nor lists here fails the sync PR that brings it, so whether the mesh
 # builds and deploys it is decided then, not found missing after a deploy.
-# upstream's scenario fixtures (#3), and the Blazor UI (owner decision, #5)
-NOT_BUILT="tools/RockBot.TestA2A/Dockerfile tools/RockBot.TestMcp/Dockerfile ui/RockBot.Ui/Dockerfile"
+# upstream's scenario fixtures (#3)
+NOT_BUILT="tools/RockBot.TestA2A/Dockerfile tools/RockBot.TestMcp/Dockerfile"
 unaccounted_dockerfiles() {
   git ls-files '*Dockerfile*' '*Containerfile*' | while IFS= read -r f; do
     case " $NOT_BUILT " in *" $f "*) continue ;; esac
@@ -295,7 +295,7 @@ cd_checkout_only_manifests() {
 }
 assert "CD: no implicit checkout, no checkout scm, and the only credential is github-pat-userpass on the mikesoft-k8s clone" cd_checkout_only_manifests
 
-assert "IMAGE_ALLOWLIST is exactly the four images AG builds" \
+assert "IMAGE_ALLOWLIST is exactly the five images AG builds" \
   test "$(grep -o "^    IMAGE_ALLOWLIST = '[^']*'" Jenkinsfile.ag | sed "s/.*= '//; s/'$//" | tr ' ' '\n' | sort | tr '\n' ' ')" = "$NAMES"
 
 # --- all three ----------------------------------------------------------------------------------

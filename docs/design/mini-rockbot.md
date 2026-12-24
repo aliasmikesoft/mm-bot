@@ -1,3 +1,9 @@
+---
+title: "Mini-RockBot: the design"
+parent: Project history
+nav_order: 1
+---
+
 # Mini-RockBot: a minimal harness with RockBot's guarantees
 
 **Status: accepted for an experiment; phase 0 done, phase 1 starting (2026-12-11).** The build
@@ -218,7 +224,7 @@ About ten, against 59 today:
 | `a2a_send` | Send to an A2A agent, or continue a task that is waiting for input |
 | `spawn` | Start a background run with a prompt and a model; its result comes back as an event |
 | `ask_user`, `notify_user` | Ask a question that parks until answered; send an out-of-band notification |
-| `schedule` | Create, list or cancel a schedule (cron or one-shot, in home or local time) |
+| `schedule` | Create, list, update, pause, resume, gate or cancel a schedule (cron or one-shot, in home or local time) |
 | `watch` | Watch an MCP resource with instructions for what to do on a change |
 
 `mcp_call` and `rb mcp call` go through the same bridge path, so a gate decision, an operation
@@ -240,7 +246,8 @@ wait for the decision or move on. Whether a script may instead block for a short
 ### Models and cost
 
 - Models are named aliases in config (`strong`, `cheap`, `local`). A user session, a schedule or a
-  `spawn` call picks one. There is no automatic routing.
+  `spawn` call picks one. There is no automatic routing. An alias may name ordered `Fallbacks` that
+  answer when it fails (unavailable, rate limited, out of quota), as v1's Balanced chain did (#974).
 - A small, stable system prompt and about ten tool schemas should cache much better than RockBot's
   current first call.
 - Spend caps per run and per day are enforced by the kernel. The usage ledger (#834) is kept: it is
@@ -318,10 +325,12 @@ cost, wall time and how many times the user had to step in.
    push. Items 7, 8, 15, 18–20.
 3. **Operations.** The ledger, MCP tasks, watches, elicitation hand-back, schedules. Items 6, 9–11.
 4. **A2A.** Outbound and inbound. Items 12–14.
-5. **Side-by-side run.** Mini-RockBot beside RockBot against the same MCP servers, read-only tools
-   first; the full checklist; a scorecard.
-6. **Decide.** Continue toward replacing RockBot, fold the lessons back into RockBot (delete the
-   scaffolding the checklist showed is not needed), or stop.
+5. **Side-by-side run.** *(Closed 2026-12-18; see [how it ended](../phase-5-plan.md#how-it-ended).)*
+   Mini-RockBot beside RockBot against the same MCP servers, read-only tools first; the full
+   checklist; a scorecard.
+6. **Decide.** *(Done: it replaced RockBot on 2026-12-18.)* Continue toward replacing
+   RockBot, fold the lessons back into RockBot (delete the scaffolding the checklist showed is not
+   needed), or stop.
 
 A size budget is proposed as a forcing function. Phase 0 showed the original single budget of
 10,000 lines was too low, because the bridge alone is estimated at 6,500–8,000 lines of

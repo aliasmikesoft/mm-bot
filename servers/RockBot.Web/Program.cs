@@ -10,6 +10,7 @@ using RockBot.Web.Search;
 // issues and pull requests, and a headless Chromium for pages that need it). It holds no cookies
 // or sign-ins, and reaches only public addresses. Settings: the Web section (see WebOptions).
 var builder = WebApplication.CreateBuilder(args);
+RockBot.Telemetry.TelemetrySetup.AddRockBotTelemetry(builder, "rockbot-web");
 Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
 var options = builder.Configuration.GetSection("Web").Get<WebOptions>() ?? new WebOptions();
@@ -50,7 +51,8 @@ builder.Services
         o.ServerInfo = new Implementation { Name = "rockbot-web", Title = "Web search and fetch", Version = "1.0.0" };
         o.ServerInstructions =
             "Search the public web with web_search, then read pages with web_fetch, which returns the whole page " +
-            "as Markdown (or a file, for PDFs and images). Pages are read anonymously: nothing signed in is reachable.";
+            "as Markdown (or a file, for PDFs and images). Look at a workspace HTML page with render_html, which " +
+            "renders it and returns a screenshot. Pages are read anonymously: nothing signed in is reachable.";
     })
     .WithHttpTransport()
     .WithTools<WebTools>();

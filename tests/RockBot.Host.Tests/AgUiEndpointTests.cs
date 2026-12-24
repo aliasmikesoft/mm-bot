@@ -36,6 +36,7 @@ public sealed class AgUiEndpointTests
             b.UseSetting("Host:AccessToken", Token);
             b.UseSetting("Kernel:DataDirectory", _dataDirectory);
             b.UseSetting("Kernel:DefaultModel", "test");
+            b.UseSetting("Kernel:AutoTitles", "false"); // its calls would take the scripted steps
             b.UseSetting("Sandbox:Url", "http://127.0.0.1:9/");
             b.UseSetting("Sandbox:Token", "unused");
             b.ConfigureServices(s =>
@@ -140,6 +141,67 @@ public sealed class AgUiEndpointTests
     }
 
     [TestMethod]
+    public async Task AnAttachmentRun_StoresTheNoteWithTheUsersMessage()
+    {
+        _model.ReplyText("Seen.");
+        using var client = AuthorizedClient();
+
+        var events = await RunAsync(client, "thread-files", "look at this", attachments: ["inbox/uploads/abc123def456/report.pdf"]);
+
+        Assert.AreEqual("RUN_FINISHED", (string?)events[^1]["type"]);
+        var history = await client.GetFromJsonAsync<JsonArray>("/agui/threads/thread-files/messages");
+        Assert.IsNotNull(history);
+        Assert.AreEqual("look at this\n\nattached: inbox/uploads/abc123def456/report.pdf", (string?)history[0]!["text"]);
+    }
+
+    [TestMethod]
+    public async Task AttachmentsWithNoText_AreAccepted()
+    {
+        _model.ReplyText("Ok.");
+        using var client = AuthorizedClient();
+
+        var events = await RunAsync(client, "thread-only-files", "", attachments: ["inbox/uploads/abc123def456/scan.png"]);
+
+        Assert.AreEqual("RUN_FINISHED", (string?)events[^1]["type"]);
+        var history = await client.GetFromJsonAsync<JsonArray>("/agui/threads/thread-only-files/messages");
+        Assert.IsNotNull(history);
+        Assert.AreEqual("attached: inbox/uploads/abc123def456/scan.png", (string?)history[0]!["text"]);
+    }
+
+    [TestMethod]
+    public async Task AnAttachmentPathOutsideTheUploads_IsRefused()
+    {
+        using var client = AuthorizedClient();
+
+        foreach (var path in new[] { "../secret.txt", "/etc/passwd", "inbox/uploads/../secret.txt", "inbox/uploads//note.txt", "notes.md" })
+        {
+            using var response = await client.PostAsync("/agui", Body("thread-bad-path", "hi", attachments: [path]));
+
+            Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode, path);
+            StringAssert.Contains(await response.Content.ReadAsStringAsync(), path);
+        }
+    }
+
+    [TestMethod]
+    public async Task Attachments_ThatAreNotPaths_AreRefused()
+    {
+        using var client = AuthorizedClient();
+
+        using var notAnArray = await client.PostAsync("/agui", BodyWithProps("thread-bad-attachments", "hi",
+            new JsonObject { ["attachments"] = "inbox/uploads/abc123def456/report.pdf" }));
+        Assert.AreEqual(HttpStatusCode.BadRequest, notAnArray.StatusCode);
+
+        using var notAString = await client.PostAsync("/agui", BodyWithProps("thread-bad-attachments", "hi",
+            new JsonObject { ["attachments"] = new JsonArray(42) }));
+        Assert.AreEqual(HttpStatusCode.BadRequest, notAString.StatusCode);
+
+        using var tooMany = await client.PostAsync("/agui", BodyWithProps("thread-bad-attachments", "hi",
+            new JsonObject { ["attachments"] = new JsonArray(Enumerable.Range(0, 21).Select(i => (JsonNode)$"inbox/uploads/{i:D12}/f.txt").ToArray()) }));
+        Assert.AreEqual(HttpStatusCode.BadRequest, tooMany.StatusCode);
+        StringAssert.Contains(await tooMany.Content.ReadAsStringAsync(), "20");
+    }
+
+    [TestMethod]
     public async Task AMessageToABusyThread_JoinsTheRunningTurn_AndStreamsTheRestOfIt()
     {
         var started = new TaskCompletionSource();
@@ -169,6 +231,223 @@ public sealed class AgUiEndpointTests
         Assert.AreEqual((string?)firstEvents[0]["runId"], (string?)secondEvents[0]["runId"], "one run took both messages");
         Assert.AreEqual("RUN_FINISHED", (string?)firstEvents[^1]["type"]);
         Assert.HasCount(2, _model.Requests);
+    }
+
+    [TestMethod]
+    public async Task Cancel_StopsTheThreadsRunningRun_AndTheStreamEndsStopped()
+    {
+        var inModel = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        _model.Before = () => { inModel.TrySetResult(); return release.Task; };
+        _model.Delay = TimeSpan.FromSeconds(30); // the cancelled turn fails here, not in the script
+        _model.ReplyText("never answers");
+        using var client = AuthorizedClient();
+
+        var run = RunAsync(client, "thread-stop", "hi");
+        await inModel.Task.WaitAsync(TimeSpan.FromSeconds(30)); // the turn is held in the model call
+        using var cancel = await client.PostAsync("/agui/threads/thread-stop/cancel",
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.OK, cancel.StatusCode);
+        Assert.IsTrue(JsonNode.Parse(await cancel.Content.ReadAsStringAsync())!["stopped"]!.GetValue<bool>());
+        release.SetResult();
+
+        var events = await run;
+        Assert.AreEqual("CUSTOM", (string?)events[^2]["type"]);
+        Assert.AreEqual("rockbot.stopped", (string?)events[^2]["name"]);
+        Assert.AreEqual("The user stopped the run.", (string?)events[^2]["value"]!["reason"]);
+        Assert.AreEqual("RUN_FINISHED", (string?)events[^1]["type"]);
+        var history = await client.GetFromJsonAsync<JsonArray>("/agui/threads/thread-stop/messages");
+        Assert.IsNotNull(history);
+        Assert.AreEqual("assistant", (string?)history[^1]!["role"]);
+        Assert.AreEqual("Stopped: the user stopped this run.", (string?)history[^1]!["text"]);
+    }
+
+    [TestMethod]
+    public async Task Cancel_WhenNothingRuns_SaysStoppedFalse()
+    {
+        using var client = AuthorizedClient();
+
+        using var response = await client.PostAsync("/agui/threads/idle-thread/cancel",
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.IsFalse(JsonNode.Parse(await response.Content.ReadAsStringAsync())!["stopped"]!.GetValue<bool>());
+    }
+
+    [TestMethod]
+    public async Task Cancel_ForABackgroundRunsThread_SaysStoppedFalse()
+    {
+        // Only a user thread's run is stopped: a background run hands its outcome on (#988).
+        var store = _factory.Services.GetRequiredService<RockBot.Kernel.Store.KernelStore>();
+        await store.GetOrCreateSessionAsync("run-1", SessionKinds.Run, "test", "thread-1");
+        using var client = AuthorizedClient();
+
+        using var response = await client.PostAsync("/agui/threads/run-1/cancel",
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        Assert.IsFalse(JsonNode.Parse(await response.Content.ReadAsStringAsync())!["stopped"]!.GetValue<bool>());
+    }
+
+    [TestMethod]
+    public async Task ACancelWithoutTheToken_IsRefused()
+    {
+        using var client = _factory.CreateClient();
+
+        using var response = await client.PostAsync("/agui/threads/any-thread/cancel",
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task PatchThread_SetsTheTitle_AndTheListCarriesIt()
+    {
+        _model.ReplyText("Hi.");
+        using var client = AuthorizedClient();
+        await RunAsync(client, "thread-title", "hi");
+
+        using var set = await client.PatchAsync("/agui/threads/thread-title",
+            new StringContent("""{"title":"Trip plan"}""", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.NoContent, set.StatusCode);
+        var thread = await GetThreadAsync(client, "thread-title");
+        Assert.IsNotNull(thread);
+        Assert.AreEqual("Trip plan", (string?)thread!["title"]);
+    }
+
+    [TestMethod]
+    public async Task PatchThread_AnEmptyTitle_ClearsIt_BackToTheId()
+    {
+        _model.ReplyText("Hi.");
+        using var client = AuthorizedClient();
+        await RunAsync(client, "thread-clear", "hi");
+        using var set = await client.PatchAsync("/agui/threads/thread-clear",
+            new StringContent("""{"title":"Trip plan"}""", Encoding.UTF8, "application/json"));
+        Assert.AreEqual(HttpStatusCode.NoContent, set.StatusCode);
+
+        using var clear = await client.PatchAsync("/agui/threads/thread-clear",
+            new StringContent("""{"title":null}""", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.NoContent, clear.StatusCode);
+        Assert.IsNull((await GetThreadAsync(client, "thread-clear"))!["title"]);
+    }
+
+    [TestMethod]
+    public async Task PatchThread_AnUnknownThread_Is404()
+    {
+        using var client = AuthorizedClient();
+
+        using var response = await client.PatchAsync("/agui/threads/no-such-thread",
+            new StringContent("""{"title":"x"}""", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task PatchThread_ATitleTooLong_Is400_NotTruncated()
+    {
+        _model.ReplyText("Hi.");
+        using var client = AuthorizedClient();
+        await RunAsync(client, "thread-long-title", "hi");
+
+        using var response = await client.PatchAsync("/agui/threads/thread-long-title",
+            new StringContent($$"""{"title":"{{new string('x', 101)}}"}""", Encoding.UTF8, "application/json"));
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        StringAssert.Contains(await response.Content.ReadAsStringAsync(), "100");
+        Assert.IsNull((await GetThreadAsync(client, "thread-long-title"))!["title"], "the title stays as it was");
+    }
+
+    [TestMethod]
+    public async Task DeleteThread_ArchivesIt_GoneFromTheList_EverythingStays()
+    {
+        _model.ReplyText("Noted.");
+        using var client = AuthorizedClient();
+        await RunAsync(client, "thread-gone", "remember this");
+        // The run's stream ends with its last event, before the kernel closes the run: wait for
+        // the run to close, or the removal meets a run still open (its 409).
+        await WaitUntilAsync(async () => await OpenRunOfAsync("thread-gone") is null);
+
+        using var response = await client.DeleteAsync("/agui/threads/thread-gone");
+
+        Assert.AreEqual(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.IsNull(await GetThreadAsync(client, "thread-gone"), "the archived session leaves the list");
+
+        // Nothing is deleted: the history is still there.
+        var history = await client.GetFromJsonAsync<JsonArray>("/agui/threads/thread-gone/messages");
+        Assert.IsNotNull(history);
+        Assert.HasCount(2, history);
+
+        // Archiving one already archived is 204 all the same (idempotent).
+        using var again = await client.DeleteAsync("/agui/threads/thread-gone");
+        Assert.AreEqual(HttpStatusCode.NoContent, again.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task DeleteThread_AnUnknownThread_Is404()
+    {
+        using var client = AuthorizedClient();
+
+        using var response = await client.DeleteAsync("/agui/threads/no-such-thread");
+
+        Assert.AreEqual(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task DeleteThread_AWorkingThread_Is409_SayStopItFirst()
+    {
+        var inModel = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        _model.Before = () => { inModel.TrySetResult(); return release.Task; };
+        _model.ReplyText("never answers");
+        using var client = AuthorizedClient();
+
+        var run = RunAsync(client, "thread-busy-remove", "hi");
+        await inModel.Task.WaitAsync(TimeSpan.FromSeconds(30)); // the turn is held in the model call
+
+        using var response = await client.DeleteAsync("/agui/threads/thread-busy-remove");
+
+        Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
+        StringAssert.Contains(await response.Content.ReadAsStringAsync(), "This conversation is working. Stop it first.");
+
+        release.SetResult();
+        await run; // the run finishes as usual: the refusal never interfered with it
+    }
+
+    [TestMethod]
+    public async Task DeleteThread_AsScheduleSession_Is409_UntilTheScheduleIsCancelled()
+    {
+        var store = _factory.Services.GetRequiredService<RockBot.Kernel.Store.KernelStore>();
+        await store.CreateScheduleAsync(
+            new RockBot.Kernel.Store.ScheduleInfo("sched-1", "sched-session-1", null, "UTC", "morning report", null, Enabled: true),
+            "test", parentSessionId: null);
+        using var client = AuthorizedClient();
+
+        using var refused = await client.DeleteAsync("/agui/threads/sched-session-1");
+        Assert.AreEqual(HttpStatusCode.Conflict, refused.StatusCode);
+        StringAssert.Contains(await refused.Content.ReadAsStringAsync(),
+            "This conversation belongs to an active schedule. Cancel the schedule first.");
+        Assert.IsNotNull(await GetThreadAsync(client, "sched-session-1"), "the session stays listed");
+
+        using var cancelled = await client.PostAsync("/schedules/sched-1/cancel",
+            new StringContent("{}", Encoding.UTF8, "application/json"));
+        Assert.AreEqual(HttpStatusCode.OK, cancelled.StatusCode);
+
+        using var removed = await client.DeleteAsync("/agui/threads/sched-session-1");
+        Assert.AreEqual(HttpStatusCode.NoContent, removed.StatusCode);
+        Assert.IsNull(await GetThreadAsync(client, "sched-session-1"), "and then it leaves the list");
+    }
+
+    [TestMethod]
+    public async Task ADeleteWithoutTheToken_IsRefused()
+    {
+        using var client = _factory.CreateClient();
+
+        using var response = await client.DeleteAsync("/agui/threads/any-thread");
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
     [TestMethod]
@@ -217,9 +496,27 @@ public sealed class AgUiEndpointTests
         return client;
     }
 
-    private static async Task<List<JsonNode>> RunAsync(HttpClient client, string threadId, string text, string? model = null)
+    /// <summary>Waits until the condition holds, up to 30 s; a run never settling fails the test.</summary>
+    private static async Task WaitUntilAsync(Func<Task<bool>> condition)
     {
-        using var response = await client.PostAsync("/agui", Body(threadId, text, model));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (!await condition())
+            await Task.Delay(10, timeout.Token);
+    }
+
+    private async Task<string?> OpenRunOfAsync(string threadId) =>
+        (await _factory.Services.GetRequiredService<RockBot.Kernel.Store.KernelStore>().GetSessionAsync(threadId))?.OpenRun;
+
+    /// <summary>One thread out of <c>GET /agui/threads</c>, or null when the list doesn't carry it.</summary>
+    private static async Task<JsonNode?> GetThreadAsync(HttpClient client, string threadId)
+    {
+        var list = await client.GetFromJsonAsync<JsonObject>("/agui/threads?limit=500");
+        return list?["threads"]?.AsArray().FirstOrDefault(t => (string?)t!["id"] == threadId);
+    }
+
+    private static async Task<List<JsonNode>> RunAsync(HttpClient client, string threadId, string text, string? model = null, string[]? attachments = null)
+    {
+        using var response = await client.PostAsync("/agui", Body(threadId, text, model, attachments));
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, await response.Content.ReadAsStringAsync());
         Assert.AreEqual("text/event-stream", response.Content.Headers.ContentType?.MediaType);
 
@@ -230,7 +527,17 @@ public sealed class AgUiEndpointTests
             .ToList();
     }
 
-    private static StringContent Body(string threadId, string text, string? model = null)
+    private static StringContent Body(string threadId, string text, string? model = null, string[]? attachments = null)
+    {
+        var forwardedProps = new JsonObject();
+        if (model is not null)
+            forwardedProps["model"] = model;
+        if (attachments is not null)
+            forwardedProps["attachments"] = new JsonArray(attachments.Select(path => (JsonNode)path).ToArray());
+        return BodyWithProps(threadId, text, forwardedProps);
+    }
+
+    private static StringContent BodyWithProps(string threadId, string text, JsonObject forwardedProps)
     {
         var body = new JsonObject
         {
@@ -240,7 +547,7 @@ public sealed class AgUiEndpointTests
             ["tools"] = new JsonArray(),
             ["context"] = new JsonArray(),
             ["state"] = new JsonObject(),
-            ["forwardedProps"] = model is null ? new JsonObject() : new JsonObject { ["model"] = model },
+            ["forwardedProps"] = forwardedProps,
         };
         return new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
     }

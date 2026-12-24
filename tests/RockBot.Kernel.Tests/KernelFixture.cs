@@ -11,7 +11,8 @@ internal sealed class KernelFixture : IDisposable
     public KernelFixture(
         ScriptedChatClient? model = null, IEnumerable<AIFunction>? tools = null, string? databasePath = null, IChatClient? client = null,
         InMemorySandbox? sandbox = null, KernelOptions? options = null, int contextWindowTokens = 100_000, ModelPrice? price = null,
-        bool kernelTools = false, TimeProvider? time = null, Mcp.IOperationOwners? operations = null)
+        bool kernelTools = false, TimeProvider? time = null, Mcp.IOperationOwners? operations = null, ModelCatalog? models = null,
+        BackgroundSlots? slots = null, bool titles = false)
     {
         Directory = databasePath is null
             ? Path.Combine(Path.GetTempPath(), "rockbot-tests", Guid.NewGuid().ToString("N"))
@@ -24,10 +25,11 @@ internal sealed class KernelFixture : IDisposable
         Store = new KernelStore(DatabasePath);
         Sandbox = sandbox ?? new InMemorySandbox();
         Time = time ?? TimeProvider.System;
-        Models = new ModelCatalog([new ModelEntry("test", client ?? Model, contextWindowTokens, price)]);
+        Models = models ?? new ModelCatalog([new ModelEntry("test", client ?? Model, contextWindowTokens, price)]);
         var allTools = (tools ?? []).ToList();
         if (kernelTools)
             allTools.AddRange(KernelTools.Create(Store, Models, () => Runner!, Options, Time));
+        Mirror = new HistoryMirror(Store, Sandbox, NullLogger<HistoryMirror>.Instance);
         Loop = new AgentLoop(
             Store,
             Models,
@@ -35,13 +37,15 @@ internal sealed class KernelFixture : IDisposable
             new PromptBuilder(Options),
             new WorkspaceContextLoader(Sandbox, NullLogger<WorkspaceContextLoader>.Instance),
             new Compactor(Store, Options, NullLogger<Compactor>.Instance),
-            new HistoryMirror(Store, Sandbox, NullLogger<HistoryMirror>.Instance),
+            Mirror,
             Options,
             NullLogger<AgentLoop>.Instance,
             Time);
+        Titler = new Titler(Store, Models, Loop, Options, NullLogger<Titler>.Instance);
         Notifier = new Notifier(Store);
-        Runner = new SessionRunner(Store, Loop, Notifier, NullLogger<SessionRunner>.Instance, operations);
-        Scheduler = new Scheduler(Store, Runner, NullLogger<Scheduler>.Instance, Time);
+        Runner = new SessionRunner(Store, Loop, Notifier, NullLogger<SessionRunner>.Instance, operations, slots: slots, mirror: Mirror,
+            titler: titles ? Titler : null);
+        Scheduler = new Scheduler(Store, Runner, NullLogger<Scheduler>.Instance, Time, Sandbox);
     }
 
     /// <summary>Creates the database; call once before use.</summary>
@@ -63,7 +67,12 @@ internal sealed class KernelFixture : IDisposable
 
     public InMemorySandbox Sandbox { get; }
 
+    public HistoryMirror Mirror { get; }
+
     public AgentLoop Loop { get; }
+
+    /// <summary>The runner has it only when the fixture is made with <c>titles</c>: its calls would take other tests' scripted steps.</summary>
+    public Titler Titler { get; }
 
     public SessionRunner Runner { get; }
 

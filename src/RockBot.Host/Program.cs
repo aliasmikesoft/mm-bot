@@ -1,17 +1,31 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.AI;
 using RockBot.Host;
 using RockBot.Kernel;
 using RockBot.Kernel.Mcp;
 using RockBot.Kernel.Store;
 using RockBot.Kernel.Workspace;
+using RockBot.Telemetry;
+// The BCL has a Microsoft.Extensions.Hosting.HostOptions too, imported by the web SDK's implicit usings.
+using HostOptions = RockBot.Host.HostOptions;
 
 var builder = WebApplication.CreateBuilder(args);
+// Traces, metrics and logs over OTLP when Telemetry:Enabled is set.
+builder.AddRockBotTelemetry("rockbot-host");
 
 // Everything reads configuration when it is resolved, so test hosts can override settings.
 builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<IConfiguration>().GetSection("Kernel").Get<KernelOptions>() ?? new KernelOptions());
+builder.Services.AddSingleton(sp =>
+    sp.GetRequiredService<IConfiguration>().GetSection("Host").Get<HostOptions>() ?? new HostOptions());
+// An upload body may hold several files up to the cap; let the form reader accept ten times the cap.
+builder.Services.Configure<FormOptions>(options =>
+{
+    var host = builder.Configuration.GetSection("Host").Get<HostOptions>() ?? new HostOptions();
+    options.MultipartBodyLengthLimit = (int)Math.Min(host.MaxUploadBytes * 10, int.MaxValue);
+});
 builder.Services.AddSingleton(sp =>
 {
     var options = sp.GetRequiredService<KernelOptions>();
@@ -38,10 +52,10 @@ builder.Services.AddSingleton<ISandbox>(sp =>
 builder.Services.AddSingleton<WorkspaceContextLoader>();
 builder.Services.AddSingleton(sp => new ToolSet(
 [
-    .. WorkspaceTools.Create(sp.GetRequiredService<ISandbox>()),
+    .. WorkspaceTools.Create(sp.GetRequiredService<ISandbox>(), sp.GetRequiredService<IModelCatalog>()),
     .. KernelTools.Create(
         sp.GetRequiredService<KernelStore>(), sp.GetRequiredService<IModelCatalog>(), sp.GetRequiredService<SessionRunner>,
-        sp.GetRequiredService<KernelOptions>()),
+        sp.GetRequiredService<KernelOptions>(), location: sp.GetRequiredService<UserLocation>()),
     .. McpBridge(sp) is { } bridge ? [.. McpTools.Create(bridge, sp.GetRequiredService<ISandbox>()), NotifyTool.Create(bridge), AskUserTool.Create(bridge), WatchTool.Create(bridge),
         A2ATool.Create(bridge, bridge, sp.GetRequiredService<ISandbox>()), A2ATool.CreateReply(sp.GetRequiredService<A2AInbound>())] : (AIFunction[])[],
 ]));
@@ -49,13 +63,21 @@ builder.Services.AddSingleton<PromptBuilder>();
 builder.Services.AddSingleton<Compactor>();
 builder.Services.AddSingleton<HistoryMirror>();
 builder.Services.AddSingleton<AgentLoop>();
+builder.Services.AddSingleton<Titler>();
 builder.Services.AddSingleton<Notifier>();
+// The slots the runner's background turns take (#976); the runner is built below with it.
+builder.Services.AddSingleton(sp => new BackgroundSlots(sp.GetRequiredService<KernelOptions>()));
 builder.Services.AddSingleton(sp => new A2AInbound(McpBridge(sp)));
 builder.Services.AddSingleton<SessionRunner>(sp => ActivatorUtilities.CreateInstance<SessionRunner>(sp,
     // A background run hands its operations to its parent when it ends; without a bridge there are none.
     McpBridge(sp) is { } owners ? [owners] : []));
 // One bridge client for the tools and the runner, built once the configuration is final.
 builder.Services.AddSingleton(sp => new BridgeClient(CreateMcpBridge(sp)));
+// The user's location, from the bridge's source when it has one (#973).
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<UserLocation>(sp, McpBridge(sp) is { } source ? [source] : []));
+// The schedule commands the web UI and the CLI call (#972); the model's schedule tool holds its own.
+builder.Services.AddSingleton(sp => new ScheduleCommands(
+    sp.GetRequiredService<KernelStore>(), sp.GetRequiredService<IModelCatalog>(), sp.GetRequiredService<UserLocation>()));
 builder.Services.AddSingleton<Scheduler>();
 builder.Services.AddHostedService<KernelService>();
 // A sign-in's start and callback each wait up to a minute at the bridge.
@@ -69,12 +91,13 @@ if (string.IsNullOrWhiteSpace(accessToken))
     throw new InvalidOperationException("Host:AccessToken is not set. Set it with dotnet user-secrets or an environment variable.");
 
 var expected = Encoding.UTF8.GetBytes($"Bearer {accessToken}");
-// The bridge's events take the bridge's token, and only that (the bridge has no access token).
+// The bridge's events and usage take the bridge's token, and only that (the bridge has no access token).
 var bridgeToken = app.Configuration["Bridge:Token"];
 var expectedBridge = string.IsNullOrWhiteSpace(bridgeToken) ? null : Encoding.UTF8.GetBytes($"Bearer {bridgeToken}");
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.Equals(ApprovalEndpoints.EventsPath, StringComparison.OrdinalIgnoreCase))
+    if (context.Request.Path.Equals(ApprovalEndpoints.EventsPath, StringComparison.OrdinalIgnoreCase)
+        || context.Request.Path.Equals(UsageEndpoints.RecordPath, StringComparison.OrdinalIgnoreCase))
     {
         var presented = Encoding.UTF8.GetBytes(context.Request.Headers.Authorization.ToString());
         if (expectedBridge is null || !CryptographicOperations.FixedTimeEquals(presented, expectedBridge))
@@ -82,13 +105,6 @@ app.Use(async (context, next) =>
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             return;
         }
-        await next(context);
-        return;
-    }
-
-    // The web client's own files hold no data; the calls it makes need the token.
-    if (WebUiEndpoints.IsPublic(context.Request))
-    {
         await next(context);
         return;
     }
@@ -114,10 +130,11 @@ app.Services.GetRequiredService<AgentLoop>();
 
 app.MapAgUi();
 app.MapSignIn();
+app.MapServers();
 app.MapApprovals();
 app.MapUsage();
+app.MapSchedules();
 app.MapWorkspace();
-app.MapWebUi();
 app.Run();
 
 // The bridge's MCP and push endpoints, or null when no bridge is configured (then the agent has neither).

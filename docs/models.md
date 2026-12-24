@@ -1,0 +1,106 @@
+---
+title: Models
+nav_order: 3
+---
+
+# Models
+
+## Models, retries and fallbacks
+
+Each model is an alias. The Host's `Models:<alias>` section says what it is: provider,
+model id, context window and prices. The bridge's `Bridge:Models:<alias>` section says where
+it is and which key it uses. A session, a schedule or `spawn` picks an alias. When a model
+call fails, the kernel does the following:
+
+- **A transient error** (a 5xx, Anthropic's 529 overload, a timeout, or a bridge that can't
+  reach the server) is tried again on the same model: `Kernel:ModelRetries` more times (2),
+  after `Kernel:ModelRetryDelaySeconds` (2, doubling) or the provider's `retry-after`.
+- **A rate limit** (429) pauses that model for the provider's `retry-after` (30 s when it
+  sends none, at most `Kernel:MaxRetryAfterSeconds`). The run moves straight to the next
+  model. It waits only when there is no other model to move to.
+- **Out of credit or quota** and **a refused key or model id** (401, 403, 404) hold the model
+  out for `Kernel:ModelCooldownMinutes` (5).
+- **A content filter** block moves on for that call only.
+- **Anything else**, such as a prompt that is too long, fails the run, since every model would
+  fail it the same way.
+
+Pauses and cooldowns are shared by every session. The SDKs don't retry on their own. A
+stream that fails part-way is tried again, and only a complete answer is stored.
+
+`Fallbacks` lists, in order, the aliases that answer when a model can't. Each fallback is a
+full alias of its own, in both the Host and the bridge. This is the chain RockBot v1 used for
+its Balanced tier:
+
+```jsonc
+// Host (appsettings or Models__* environment variables; no keys)
+"Models": {
+  "strong": { "Provider": "Anthropic", "ModelId": "claude-sonnet-5-5", "Fallbacks": ["strong-openrouter", "terra"], ... },
+  "strong-openrouter": { "Provider": "Anthropic", "ModelId": "anthropic/claude-sonnet-5.5", ... },
+  "terra": { "Provider": "OpenAICompatible", "ModelId": "gpt-5.6-terra", "Images": true, "Pdfs": true, ... }
+}
+// Bridge (keys live only here)
+"Bridge": { "Models": {
+  "strong": { "Provider": "Anthropic", "ApiKey": "..." },
+  "strong-openrouter": { "Provider": "Anthropic", "Endpoint": "https://openrouter.ai/api", "ApiKey": "..." },
+  "terra": { "Provider": "OpenAICompatible", "Endpoint": "https://<resource>.cognitiveservices.azure.com/openai/v1", "ApiKey": "..." }
+} }
+```
+
+OpenRouter's Messages API keeps Anthropic prompt caching. The bridge sends it the key as a
+bearer token, which is what OpenRouter expects. A fallback's own `Fallbacks` are not
+followed. The kernel skips a fallback when the daily spend cap stops it (caps apply to the
+model that actually runs), when its context window can't hold the prompt, or when it can't
+be shown a file the first model was shown. Each call's usage is recorded under the alias that
+answered, along with the alias it stood in for. `rockbot usage` and the web UI's usage
+tab show those calls and what they cost. A run's outcome, and the `rockbot.model_fallback`
+AG-UI event, say when a fallback answered.
+
+## Decision model
+
+`rb decide` asks a cheap decision model (Microsoft-Decision-1 on Microsoft Foundry, about $0.042
+per million input tokens, output free) a bounded question about some text, for scripts that triage
+many items and for schedule gates:
+
+```bash
+rb mcp call mail list_unread '{}' | rb decide "Is any of this mail from a person and needs a reply?" yes no
+rb decide "Which team should take this?" support billing sales < ticket.txt
+```
+
+It prints the label and its confidence (0 to 1). Two labels are a yes/no question, the first
+meaning yes: it exits 10 (a gate's skip) when the answer is the second label with at least
+`--min-confidence` (0.9), and 0 otherwise. When the model can't answer (not configured, failed,
+too much text) it prints `unsure 0`, gives the reason on stderr and exits 0, so the work goes on.
+
+A watch can use it too: a [condition](mcp-servers/watches.md#conditions-told-only-when-it-matters) lets a change wake the session only when it matters. The bridge holds the key and asks the model; the sandbox only has its `rb` token. Each call's
+usage is recorded under the alias `decide`, in `rockbot usage` and the day's spend, but the daily
+spend cap doesn't stop decisions: they are what lets a gate skip a run. In the bridge's settings:
+
+```jsonc
+"Bridge": { "Decision": {
+  "Endpoint": "https://<resource>.services.ai.azure.com",
+  "Deployment": "decision-1",
+  "ApiKey": "...",
+  // optional: "Path" ("/providers/microsoft/v1/systemone"), "TimeoutSeconds" (10),
+  // "InputPricePerMillion" (0.042), "MaxStateChars" (100000)
+} }
+```
+
+## Conversation titles
+
+An untitled conversation gets its title from your first message, with one small call to the
+conversation's own model beside the reply. If there is no topic yet ("hi"), or the call fails, your
+next message tries again, up to three times. A schedule's session is named from its prompt the same
+way. A title you type is never replaced; clear it, and your next message gets a new automatic one.
+
+The call is recorded in `rockbot usage`, counts toward the day's spend, and isn't made on a priced
+model once the daily cap is reached. Turn titles off with `Kernel:AutoTitles` (`true`) in the Host's settings.
+
+## Background runs
+
+A background run (`spawn`) or a schedule fire gets its own session. A run that finds no slot
+free is queued and starts when one frees — a schedule fire is never refused, it just waits.
+In the Host's `Kernel` settings:
+
+- `Kernel:MaxConcurrentBackgroundRuns` (3; 0 or less: no limit): background turns running at once.
+- `Kernel:MaxConcurrentRunsPerModel` (none; e.g. `{ "local": 2 }`): an extra cap for one model alias.
+- `Kernel:MaxWaitingBackgroundRuns` (10; 0 or less: no limit): turns waiting before `spawn` refuses.

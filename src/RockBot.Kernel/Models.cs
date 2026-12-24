@@ -2,8 +2,24 @@ using Microsoft.Extensions.AI;
 
 namespace RockBot.Kernel;
 
-/// <summary>A configured model: an alias the user, a schedule or the model itself can name.</summary>
-public sealed record ModelEntry(string Alias, IChatClient Client, int ContextWindowTokens, ModelPrice? Price = null);
+/// <summary>What a model can be shown beside text. Text is always assumed.</summary>
+[Flags]
+public enum ModelInputs
+{
+    None = 0,
+    Images = 1,
+    Pdfs = 2,
+}
+
+/// <summary>
+/// A configured model: an alias the user, a schedule or the model itself can name.
+/// <see cref="Inputs"/> says what it can look at beyond text; a model that takes none is told so
+/// rather than shown a file it cannot see. <see cref="Fallbacks"/> are the aliases tried, in order,
+/// when this model fails a call; a fallback's own fallbacks are not followed.
+/// </summary>
+public sealed record ModelEntry(
+    string Alias, IChatClient Client, int ContextWindowTokens, ModelPrice? Price = null, ModelInputs Inputs = ModelInputs.None,
+    IReadOnlyList<string>? Fallbacks = null);
 
 /// <summary>
 /// USD per million tokens. Cache reads default to a tenth of the input price and cache writes to

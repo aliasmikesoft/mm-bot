@@ -21,8 +21,17 @@ app.Configure(c =>
     c.AddCommand<RuleCommand>("rule").WithDescription("Accept or dismiss a proposed rule, or remove one you accepted.");
     c.AddCommand<OperationsCommand>("ops").WithDescription("List calls running in the background, questions waiting for you, and watches.");
     c.AddCommand<CancelCommand>("cancel").WithDescription("Stop a call running in the background or a watch, or decline a question.");
+    c.AddCommand<StopCommand>("stop").WithDescription("Stop the run a thread is working on.");
     c.AddCommand<AnswerCommand>("answer").WithDescription("Answer a question an MCP server or the agent asks you.");
     c.AddCommand<UsageCommand>("usage").WithDescription("Tokens and estimated cost: totals, by model, and per run.");
+    c.AddCommand<SchedulesCommand>("schedules").WithDescription("List the schedules: when each fires and what it does.");
+    c.AddBranch<HostSettings>("schedule", branch =>
+    {
+        branch.AddCommand<SchedulePauseCommand>("pause").WithDescription("Pause a schedule: it does not fire until resumed.");
+        branch.AddCommand<ScheduleResumeCommand>("resume").WithDescription("Resume a paused schedule: it fires again, from now.");
+        branch.AddCommand<ScheduleCancelCommand>("cancel").WithDescription("Cancel a schedule: it never fires again.");
+        branch.AddCommand<ScheduleUpdateCommand>("update").WithDescription("Change a schedule in place: prompt, time, zone, model or gate.");
+    });
 });
 return await app.RunAsync(args);
 
@@ -66,6 +75,9 @@ internal sealed class ChatCommand : AsyncCommand<ChatCommand.Settings>
         [CommandOption("--model <ALIAS>"), Description("Model alias for a new thread, or to switch an existing thread to.")]
         public string? Model { get; init; }
 
+        [CommandOption("--attach <FILE>"), Description("File to upload and attach to the message (repeat for more). With no prompt, goes with the first message you type.")]
+        public string[] Attach { get; init; } = [];
+
         [CommandOption("--output <FORMAT>"), Description("text (default) or jsonl (one AG-UI event per line).")]
         public string Output { get; init; } = "text";
     }
@@ -78,8 +90,16 @@ internal sealed class ChatCommand : AsyncCommand<ChatCommand.Settings>
         var jsonl = settings.Output.Equals("jsonl", StringComparison.OrdinalIgnoreCase);
 
         if (settings.Prompt is not null)
-            return await RunAsync(http, settings, settings.Prompt, jsonl) ? 0 : 1;
+        {
+            // The attachments go with this one message.
+            var (paths, ok) = await UploadAsync(http, settings.Attach);
+            if (!ok)
+                return 1;
+            return await RunAsync(http, settings, settings.Prompt, paths, jsonl) ? 0 : 1;
+        }
 
+        // With no prompt, the attachments go with the first message the user types.
+        var pending = settings.Attach;
         AnsiConsole.MarkupLine($"[grey]Thread [bold]{Markup.Escape(settings.Thread)}[/] at {Markup.Escape(settings.HostUrl)}. /exit to quit.[/]");
         while (true)
         {
@@ -89,13 +109,79 @@ internal sealed class ChatCommand : AsyncCommand<ChatCommand.Settings>
                 return 0;
             if (string.IsNullOrWhiteSpace(line))
                 continue;
-            await RunAsync(http, settings, line, jsonl);
+            IReadOnlyList<string> paths = [];
+            if (pending.Length > 0)
+            {
+                // A failed upload sends nothing; the files stay pending for the next message.
+                var (uploaded, ok) = await UploadAsync(http, pending);
+                if (!ok)
+                    continue;
+                paths = uploaded;
+                pending = [];
+            }
+            await RunAsync(http, settings, line, paths, jsonl);
+        }
+    }
+
+    /// <summary>
+    /// Uploads the files to the Host in one request and returns the workspace paths they landed at,
+    /// printing one <c>attached &lt;path&gt;</c> line each. False (with the reason printed) when a file
+    /// is missing or the upload fails; nothing is sent to the chat then.
+    /// </summary>
+    private static async Task<(IReadOnlyList<string> Paths, bool Ok)> UploadAsync(HttpClient http, string[] files)
+    {
+        if (files.Length == 0)
+            return ([], true);
+
+        foreach (var file in files)
+        {
+            if (!File.Exists(file))
+            {
+                AnsiConsole.MarkupLine($"[red]No such file: {Markup.Escape(file)}[/]");
+                return ([], false);
+            }
+        }
+
+        using var content = new MultipartFormDataContent();
+        foreach (var file in files)
+            content.Add(new StreamContent(File.OpenRead(file)), "file", Path.GetFileName(file));
+
+        try
+        {
+            using var response = await http.PostAsync("/workspace/uploads", content);
+            if (!response.IsSuccessStatusCode)
+            {
+                AnsiConsole.MarkupLine($"[red]{(int)response.StatusCode}: {Markup.Escape(await response.Content.ReadAsStringAsync())}[/]");
+                return ([], false);
+            }
+            var paths = new List<string>();
+            var uploaded = JsonNode.Parse(await response.Content.ReadAsStringAsync())?["files"] as JsonArray;
+            foreach (var file in uploaded ?? [])
+            {
+                var path = file?["path"]?.GetValue<string>();
+                if (path is null)
+                    continue;
+                paths.Add(path);
+                AnsiConsole.MarkupLine($"[grey]attached {Markup.Escape(path)}[/]");
+            }
+            return (paths, true);
+        }
+        catch (HttpRequestException ex)
+        {
+            AnsiConsole.MarkupLine($"[red]Cannot reach the host: {Markup.Escape(ex.Message)}[/]");
+            return ([], false);
         }
     }
 
     /// <summary>Runs one turn and renders its events. True when the run finished without an error.</summary>
-    private static async Task<bool> RunAsync(HttpClient http, Settings settings, string text, bool jsonl)
+    private static async Task<bool> RunAsync(HttpClient http, Settings settings, string text, IReadOnlyList<string> attachments, bool jsonl)
     {
+        var forwardedProps = new JsonObject();
+        if (settings.Model is not null)
+            forwardedProps["model"] = settings.Model;
+        if (attachments.Count > 0)
+            forwardedProps["attachments"] = new JsonArray(attachments.Select(path => (JsonNode)path).ToArray());
+
         var body = new JsonObject
         {
             ["threadId"] = settings.Thread,
@@ -109,7 +195,7 @@ internal sealed class ChatCommand : AsyncCommand<ChatCommand.Settings>
             ["tools"] = new JsonArray(),
             ["context"] = new JsonArray(),
             ["state"] = new JsonObject(),
-            ["forwardedProps"] = settings.Model is null ? new JsonObject() : new JsonObject { ["model"] = settings.Model },
+            ["forwardedProps"] = forwardedProps,
         };
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "/agui")
@@ -179,6 +265,9 @@ internal sealed class ChatCommand : AsyncCommand<ChatCommand.Settings>
                 break;
             case CustomEvent { Name: "rockbot.stopped" } stopped:
                 AnsiConsole.MarkupLine($"[yellow]Stopped: {Markup.Escape(stopped.Value.ToString() ?? "")}[/]");
+                break;
+            case CustomEvent { Name: "rockbot.model_fallback" } fallback:
+                AnsiConsole.MarkupLine($"[yellow]Model fallback: {Markup.Escape(fallback.Value.ToString() ?? "")}[/]");
                 break;
             case RunErrorEvent error:
                 AnsiConsole.MarkupLine($"[red]Run failed: {Markup.Escape(error.Message)}[/]");
