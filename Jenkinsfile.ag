@@ -29,9 +29,11 @@
 // build AFTER the one that declares it: run the first AG build by hand once the job has
 // registered its parameters, and check the Kaniko log shows the proxy.
 //
-// DEPLOY_ENABLED defaults to false (the template's): nothing reaches CD until someone turns it on,
-// after mikesoft-k8s/mm-bot/apply.sh exists (mikesoft-k8s#824). No release tagging (the template
-// has none: it would need a GitHub token after the build).
+// DEPLOY_ENABLED defaults to true, where the template (and its description below) has false: mikesoft-k8s/mm-bot/apply.sh exists
+// (mikesoft-k8s#824), so a build of main that passes the scan deploys. What an upstream sync brings
+// deploys too, once its pull request is reviewed and merged. To stop deploys, set it back to false;
+// a changed default applies from the build AFTER the one that declares it. No release tagging (the
+// template has none: it would need a GitHub token after the build).
 //
 // TRIVY GATE (decision, #3): the five images gate as ONE set, as the template does. A fixable
 // CRITICAL in any of them fails the build before the handoff, so nothing deploys for that commit
@@ -138,7 +140,7 @@ mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
            description: 'Commit to package (full or short SHA); empty = HEAD of checkout')
     string(name: 'BRANCH_NAME', defaultValue: 'main',
            description: 'Branch being packaged; slugified into the shared image tag')
-    booleanParam(name: 'DEPLOY_ENABLED', defaultValue: false,
+    booleanParam(name: 'DEPLOY_ENABLED', defaultValue: true,
                  description: 'Hand the tag to cd-pipelines/<SERVICE_NAME> after a clean scan. Off by default for code from outside the mesh.')
   }
 
