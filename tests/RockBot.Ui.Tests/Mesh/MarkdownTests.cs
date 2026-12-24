@@ -41,6 +41,35 @@ public sealed class MarkdownTests
     }
 
     [TestMethod]
+    [DataRow("Click the <button> and wait.\n\nSecond.\n\n| a |\n|---|\n| b |", "&lt;button&gt;")]
+    [DataRow("Use a <select> here.\n\nSecond.\n\n| a |\n|---|\n| b |", "&lt;select&gt;")]
+    [DataRow("Use a <textarea> here.\n\nSecond.\n\n| a |\n|---|\n| b |", "&lt;textarea&gt;")]
+    [DataRow("Open the <form> and wait.\n\nSecond.\n\n| a |\n|---|\n| b |", "&lt;form&gt;")]
+    [DataRow("<form>\n\nSecond.\n\n| a |\n|---|\n| b |", "Second")]
+    [DataRow("<div>\n<button>\n</div>\n\nSecond.\n\n| a |\n|---|\n| b |", "Second")]
+    public void AFormTagNeverTakesTheRestOfTheReplyWithIt(string markdown, string shown)
+    {
+        var html = SafeMarkdownRenderer.RenderSafe(markdown);
+
+        Assert.Contains(shown, html);
+        Assert.Contains("Second.", html);
+        Assert.Contains("<td>b</td>", html);
+        Assert.DoesNotMatchRegex("<(button|select|textarea|form)", html);
+    }
+
+    [TestMethod]
+    [DataRow("<form>\n<script>alert(1)</script><b onclick=\"alert(1)\">kept</b><a href=\"javascript:alert(1)\">x</a>\n</form>")]
+    [DataRow("<div>\n<select><option><button><textarea></select><script>alert(1)</script><b onclick=\"alert(1)\">kept</b>\n</div>\n\nkept")]
+    [DataRow("<form><form><button><button><b onclick=\"alert(1)\">kept</b></form>")]
+    public void WhatWasInsideAFormTagIsStillFiltered(string markdown)
+    {
+        var html = SafeMarkdownRenderer.RenderSafe(markdown);
+
+        Assert.Contains("kept", html);
+        Assert.DoesNotMatchRegex("<(script|form|button|select|option|textarea)|<b onclick|href=\"javascript", html);
+    }
+
+    [TestMethod]
     [DataRow("- [x] done", true)]
     [DataRow("- [ ] to do", false)]
     [DataRow("<input>", false)]

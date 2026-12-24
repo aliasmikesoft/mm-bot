@@ -19,9 +19,17 @@ public sealed class SteadyButtonTests
         };
         var other = { closest: function () { return null; } };
         var performance = { now: function () { return clock; } };
-        var document = { querySelectorAll: function (s) { watched = s; return [button]; } };
+        var shown = [], timer = null;
+        var document = {
+            activeElement: { tagName: 'BODY' },
+            querySelectorAll: function (s) { watched = s; return [button]; },
+            createElement: function () { return { setAttribute: function (n, v) { this[n] = v; }, textContent: '', isConnected: false }; },
+            body: { appendChild: function (n) { n.isConnected = true; shown.push(n); } }
+        };
         var window = {
             requestAnimationFrame: function (f) { frame = f; },
+            setTimeout: function (f) { timer = f; return 1; },
+            clearTimeout: function () { timer = null; },
             addEventListener: function (type, f, capture) { if (capture === true) handlers[type] = f; }
         };
         function at(ms) { clock = ms; var f = frame; frame = null; f(); }
@@ -70,14 +78,42 @@ public sealed class SteadyButtonTests
     [DataRow("at(800); change(); clock = 920; click(button)", false, DisplayName = "just after a choice elsewhere")]
     [DataRow("at(800); down(button); change(); up(button, 1)", true, DisplayName = "a field committed by the press itself")]
     [DataRow("at(800); click(other); for (var i = 1; i < 9; i++) { clock += 110; down(button); } up(button, 1)", false, DisplayName = "a burst of clicks")]
-    [DataRow("at(800); up(button, 1)", false, DisplayName = "a click with no press")]
+    [DataRow("at(800); up(button, 1)", true, DisplayName = "an assistive click with no press, settled")]
+    [DataRow("at(300); up(button, 1)", false, DisplayName = "an assistive click with no press, too soon")]
+    [DataRow("at(800); up(other, 1); clock = 920; up(button, 1)", false, DisplayName = "an assistive click just after another")]
+    [DataRow("at(800); down(other); handlers.pointercancel({}); clock = 1600; up(button, 1)", true, DisplayName = "an assistive click after a scroll by touch")]
+    [DataRow("at(800); down(other); clock = 1600; up(button, 1)", false, DisplayName = "pressed elsewhere long ago")]
     [DataRow("at(800); down(other); up(button, 1)", false, DisplayName = "pressed elsewhere")]
+    [DataRow("at(800); handlers.focus({ target: window }); clock = 1000; click(button)", false, DisplayName = "just back in the window")]
+    [DataRow("at(800); handlers.focus({ target: window }); clock = 1600; click(button)", true, DisplayName = "back in the window a while")]
+    [DataRow("at(800); handlers.focus({ target: other }); clock = 1000; click(button)", true, DisplayName = "a field on the page took the focus")]
+    [DataRow("at(800); handlers.visibilitychange({}); clock = 1000; click(button)", false, DisplayName = "just back on the tab")]
+    [DataRow("at(800); document.activeElement.tagName = 'IFRAME'; click(button)", false, DisplayName = "straight from an embedded page")]
     [DataRow("at(10); up(button, 0)", true, DisplayName = "the keyboard")]
-    [DataRow("at(800); down(button); key(); up(button, 0)", true, DisplayName = "the keyboard after an abandoned press")]
+    [DataRow("at(300); down(button); key(); up(button, 0)", true, DisplayName = "the keyboard after an abandoned early press")]
+    [DataRow("at(300); click(button); up(button, 0)", true, DisplayName = "a script's click after a refused one")]
     [DataRow("at(10); down(button); up(button, 0)", false, DisplayName = "a tap that reports no detail")]
     [DataRow("at(10); click(other)", true, DisplayName = "anything else on the page")]
     public void AClickCountsOnlyOnAButtonThatStayedPut(string steps, bool reaches) =>
         Assert.AreEqual(reaches, Load().Evaluate(steps).AsBoolean());
+
+    [TestMethod]
+    public void AnIgnoredClickSaysSoAndACountedOneDoesNot()
+    {
+        var engine = Load();
+        string Said() => engine.Evaluate("shown[0].textContent").AsString();
+
+        Assert.AreEqual("status", engine.Evaluate("shown[0].role").AsString());
+        engine.Execute("at(800); click(button);");
+        Assert.AreEqual("", Said());
+
+        engine.Execute("clock = 900; click(button);");
+        Assert.Contains("not counted", Said());
+
+        engine.Execute("timer();");
+        Assert.AreEqual("", Said());
+        Assert.AreEqual(1, engine.Evaluate("shown.length").AsNumber());
+    }
 
     [TestMethod]
     public void ItRunsBeforeThePagesOwnHandlersAndCoversTheDecisionButtons()

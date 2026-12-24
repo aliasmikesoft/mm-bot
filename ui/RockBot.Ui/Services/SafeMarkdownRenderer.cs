@@ -34,6 +34,10 @@ public static class SafeMarkdownRenderer
         .UseAdvancedExtensions()
         .Build();
 
+    // Before Sanitizer, which is built from it.
+    private static readonly HashSet<string> FormTags = new(StringComparer.OrdinalIgnoreCase)
+        { "form", "button", "select", "option", "optgroup", "datalist", "textarea", "keygen" };
+
     private static readonly HtmlSanitizer Sanitizer = BuildSanitizer();
 
     /// <summary>
@@ -105,7 +109,7 @@ public static class SafeMarkdownRenderer
     }
 
     private static bool IsUnknownTag(string tag) =>
-        KnownMarkupTags.GetTagName(tag) is { } name && !KnownMarkupTags.IsKnown(name);
+        KnownMarkupTags.GetTagName(tag) is { } name && (!KnownMarkupTags.IsKnown(name) || FormTags.Contains(name));
 
     private static HtmlSanitizer BuildSanitizer()
     {
@@ -140,9 +144,19 @@ public static class SafeMarkdownRenderer
         s.AllowedTags.Remove("foreignObject");
 
         // Fork change (aliasmikesoft/mm-bot): a reply is text, not a form. The only control it may
-        // hold is a task list's checkbox (made one in PostProcessNode below).
-        foreach (var tag in new[] { "form", "button", "select", "option", "optgroup", "datalist", "textarea", "keygen" })
+        // hold is a task list's checkbox (made one in PostProcessNode below). A form tag in a
+        // sentence is shown as text (IsUnknownTag); one inside a block of HTML goes, but what is
+        // in it stays, or an unclosed one would take the rest of the reply with it.
+        foreach (var tag in FormTags)
             s.AllowedTags.Remove(tag);
+        s.RemovingTag += (_, e) =>
+        {
+            if (FormTags.Contains(e.Tag.LocalName))
+            {
+                e.Tag.Replace(e.Tag.ChildNodes.ToArray());
+                e.Cancel = true;
+            }
+        };
         foreach (var attribute in new[] { "list", "accesskey", "contenteditable" })
             s.AllowedAttributes.Remove(attribute);
 
