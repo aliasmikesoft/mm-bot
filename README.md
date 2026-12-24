@@ -40,8 +40,9 @@ v1 on `main`.
 
 **RockBot v1**, the event-driven agent framework on a RabbitMQ message bus, lives on the
 [`rockbot-v1`](https://github.com/MarimerLLC/rockbot/tree/rockbot-v1) branch (tag `v1-final`).
-Its NuGet packages (`RockBot.*`) are released from that branch, and the
-[rockbot.dev](https://rockbot.dev) site is built from its `docs/` folder.
+Its NuGet packages (`RockBot.*`) are released from that branch, and its documentation is in
+that branch's [`docs/`](https://github.com/MarimerLLC/rockbot/tree/rockbot-v1/docs) folder. The
+[rockbot.dev](https://rockbot.dev) site documents v2 and is built from `docs/` on `main`.
 
 ## Community
 
@@ -118,23 +119,91 @@ Then chat with the CLI (`src/RockBot.Cli`), using `ROCKBOT_ACCESS_TOKEN` from `.
 export ROCKBOT_TOKEN="<ROCKBOT_ACCESS_TOKEN from .env>"
 dotnet run --project src/RockBot.Cli -- --thread demo                    # REPL
 dotnet run --project src/RockBot.Cli -- --thread demo -p "Hello"         # one message
+dotnet run --project src/RockBot.Cli -- --thread demo -p "Summarize" --attach report.pdf
 dotnet run --project src/RockBot.Cli -- listen                           # notifications
+dotnet run --project src/RockBot.Cli -- stop demo                        # stop demo's run
 ```
 
-Or open the Host in a browser (`http://127.0.0.1:5295/` with Compose) and give it the same
-token. The web client chats (with the tool calls shown), lists threads (schedule sessions
-read-only), follows the notification feed, and handles approvals, operations and questions,
-MCP sign-ins and usage. Its Files tab browses the workspace and downloads files, such as Word
-documents and PDFs the agent made: the sandbox has pandoc and Python libraries for Word, Excel,
-PowerPoint and PDF baked in, since it has no internet to install them. The client is three
-files embedded in the Host (`src/RockBot.Host/ui/`), plain JavaScript with no build step;
-the token stays in the browser's local storage.
+Or open the web UI (`http://127.0.0.1:5290/`, the `ui` service with Compose). It is a Blazor
+Server app (`ui/RockBot.Ui`, with v1's look) that holds the Host's token itself, so the browser
+never sees it, and asks for no sign-in unless you turn on `Auth__*`. It chats (with the tool
+calls shown), lists conversations (schedule and agent sessions read-only), follows the
+notification feed, and handles approvals, operations and questions, MCP servers and their
+sign-ins, schedules and usage. Its Files panel browses the workspace and downloads files, such
+as Word documents and PDFs the agent made: the sandbox has pandoc and Python libraries for Word,
+Excel, PowerPoint and PDF baked in, since it has no internet to install them. The Host itself
+serves no page.
+
+Both clients can also hand files to the agent: the web UI's attach button and the CLI's
+`--attach` upload files with `POST /workspace/uploads` (multipart, 50 MiB per file) and list
+their workspace paths in the message's `attachments` forwardedProp, where the agent reads
+them with its normal tools.
 
 `--output jsonl` prints the raw AG-UI events, one per line. The workspace and the agent's data
 are Docker volumes (`rockbot_workspace`, `rockbot_host-data`); set
 `ROCKBOT_WORKSPACE` in `.env` to a directory to keep the workspace where you can read and
 edit it. On Linux that directory must be writable by the containers' user (uid 1654), for
 example with `chown 1654 <dir>`.
+
+### Models, retries and fallbacks
+
+Each model is an alias. The Host's `Models:<alias>` section says what it is: provider,
+model id, context window and prices. The bridge's `Bridge:Models:<alias>` section says where
+it is and which key it uses. A session, a schedule or `spawn` picks an alias. When a model
+call fails, the kernel does the following:
+
+- **A transient error** (a 5xx, Anthropic's 529 overload, a timeout, or a bridge that can't
+  reach the server) is tried again on the same model: `Kernel:ModelRetries` more times (2),
+  after `Kernel:ModelRetryDelaySeconds` (2, doubling) or the provider's `retry-after`.
+- **A rate limit** (429) pauses that model for the provider's `retry-after` (30 s when it
+  sends none, at most `Kernel:MaxRetryAfterSeconds`). The run moves straight to the next
+  model. It waits only when there is no other model to move to.
+- **Out of credit or quota** and **a refused key or model id** (401, 403, 404) hold the model
+  out for `Kernel:ModelCooldownMinutes` (5).
+- **A content filter** block moves on for that call only.
+- **Anything else**, such as a prompt that is too long, fails the run, since every model would
+  fail it the same way.
+
+Pauses and cooldowns are shared by every session. The SDKs don't retry on their own. A
+stream that fails part-way is tried again, and only a complete answer is stored.
+
+`Fallbacks` lists, in order, the aliases that answer when a model can't. Each fallback is a
+full alias of its own, in both the Host and the bridge. This is the chain RockBot v1 used for
+its Balanced tier:
+
+```jsonc
+// Host (appsettings or Models__* environment variables; no keys)
+"Models": {
+  "strong": { "Provider": "Anthropic", "ModelId": "claude-sonnet-5-5", "Fallbacks": ["strong-openrouter", "terra"], ... },
+  "strong-openrouter": { "Provider": "Anthropic", "ModelId": "anthropic/claude-sonnet-5.5", ... },
+  "terra": { "Provider": "OpenAICompatible", "ModelId": "gpt-5.6-terra", "Images": true, "Pdfs": true, ... }
+}
+// Bridge (keys live only here)
+"Bridge": { "Models": {
+  "strong": { "Provider": "Anthropic", "ApiKey": "..." },
+  "strong-openrouter": { "Provider": "Anthropic", "Endpoint": "https://openrouter.ai/api", "ApiKey": "..." },
+  "terra": { "Provider": "OpenAICompatible", "Endpoint": "https://<resource>.cognitiveservices.azure.com/openai/v1", "ApiKey": "..." }
+} }
+```
+
+OpenRouter's Messages API keeps Anthropic prompt caching. The bridge sends it the key as a
+bearer token, which is what OpenRouter expects. A fallback's own `Fallbacks` are not
+followed. The kernel skips a fallback when the daily spend cap stops it (caps apply to the
+model that actually runs), when its context window can't hold the prompt, or when it can't
+be shown a file the first model was shown. Each call's usage is recorded under the alias that
+answered, along with the alias it stood in for. `rockbot usage` and the web UI's usage
+tab show those calls and what they cost. A run's outcome, and the `rockbot.model_fallback`
+AG-UI event, say when a fallback answered.
+
+### Background runs
+
+A background run (`spawn`) or a schedule fire gets its own session. A run that finds no slot
+free is queued and starts when one frees — a schedule fire is never refused, it just waits.
+In the Host's `Kernel` settings:
+
+- `Kernel:MaxConcurrentBackgroundRuns` (3; 0 or less: no limit): background turns running at once.
+- `Kernel:MaxConcurrentRunsPerModel` (none; e.g. `{ "local": 2 }`): an extra cap for one model alias.
+- `Kernel:MaxWaitingBackgroundRuns` (10; 0 or less: no limit): turns waiting before `spawn` refuses.
 
 ### MCP servers
 
@@ -263,6 +332,19 @@ the call exactly once: a second approval is refused. If the bridge stops while a
 runs, the session is told it may or may not have run, and the call is never run again. Approvals
 nobody decides expire after `ApprovalDays` (default 7).
 
+To fix an argument first (a recipient, a date, a message's wording), approve with your changes;
+the call runs once with them, and the agent is told what you changed:
+
+```bash
+rockbot approve apr-1a2b3c4d --set to=alice@example.com --set "subject=Moved to Friday"
+rockbot approve apr-1a2b3c4d --args changes.json     # {"to": "...", "cc": null}: null removes one
+```
+
+Only the keys you give change; the rest, hidden ones included, keep the agent's values. The bridge
+checks the result against the tool's input schema (types, required, enums, no unknown keys when
+the schema closes them) and refuses a misfit, leaving the call waiting. In the web UI, "Edit
+arguments" on the card does the same. A rule proposal counts an edited call with the arguments it
+ran with, yours.
 Autonomy rules are yours: the agent can't add or change one. Each names a server, a tool (or
 `*`) and, optionally, patterns its arguments must match (`*` and `?`, ignoring case):
 
@@ -274,6 +356,11 @@ Autonomy rules are yours: the agent can't add or change one. Each names a server
 
 When you approve the same call three times in 30 days (`ProposalThreshold`), the bridge proposes
 the rule that would have allowed them. It never adds the rule itself.
+
+In the web UI, the Approvals panel (the shield in the header) lists the proposed rules, to accept or
+dismiss, and the rules in force. The number on the shield counts proposed rules along with waiting
+calls, and a notice under the header says when a new one arrives. From the command line,
+`rockbot approvals` lists the proposals, and `rockbot rule accept|dismiss <KEY>` decides one.
 
 Per server, `ToolEffects` overrides what a tool says it does (`"read-only"`, `"writes"` or
 `"destructive"`). Set `"TrustAnnotations": false` for a server whose hints mean nothing, such as an
@@ -449,6 +536,43 @@ docker compose -f compose.yaml -f compose.ntfy.yaml up -d --build
 curl -s "http://127.0.0.1:5298/rockbot/json?poll=1&since=all"
 ```
 
+### Following your location
+
+The agent's clock can follow you when you travel. The bridge reads your latest fix from an
+[OwnTracks Recorder](https://github.com/owntracks/recorder) (the phone app posts to it; the
+`rockbot-v1` branch's `docs/user-location.md` covers setting both up). Set it in
+`config/bridge.json`:
+
+```json
+"Location": { "BaseUrl": "http://owntracks-recorder:8083", "User": "alice", "Device": "phone" }
+```
+
+`Device` may be left empty for the newest fix across your devices; `Username` and `Password` are
+for a proxy with basic auth in front of the Recorder. Only your time zone, city and country leave
+the bridge, never coordinates or a street address. The Host asks every `Kernel:LocationPollMinutes`
+(default 5). With a fix newer than `Kernel:LocationMaxAgeHours` (default 72), the prompt's date
+line names your city and current zone and message times are in that zone; `Kernel:HomeTimeZone`
+stays your home zone (the daily spend cap counts home days). A schedule created with
+`time_zone: local` fires in your current zone, so a repeating one moves when you travel; other
+schedules keep the zone they were made in. With no `Location`, nothing changes.
+
+### Schedules
+
+The agent creates schedules with its `schedule` tool; you manage them from the CLI or the web
+client's Schedules tab:
+
+```bash
+rockbot schedules                           # when each fires and what it does; --all for ended ones
+rockbot schedule pause schedule-1a2b3c4d    # it stops firing until resumed
+rockbot schedule resume schedule-1a2b3c4d   # it fires again, from now
+rockbot schedule update schedule-1a2b3c4d --cron "0 8 * * *"
+rockbot schedule cancel schedule-1a2b3c4d   # it never fires again
+```
+
+Updating keeps the schedule's id and its session's history; a paused schedule's missed fires are
+not caught up on resume. `GET /schedules`, `PATCH /schedules/{id}` and the pause, resume and
+cancel endpoints on the Host do the same over JSON.
+
 ### Usage
 
 Every model call's tokens and estimated cost are recorded by the Host as it happens, so usage
@@ -478,15 +602,22 @@ a tailscale Ingress for the Host. See [deploy/k8s/README.md](deploy/k8s/README.m
 
 Phases 1 (the kernel), 2 (the bridge), 3 (operations: MCP tasks, questions and watches) and 4
 (A2A, out and in) are done: see the [scorecard](docs/scorecard.md) and the
-[phase 4 plan](docs/phase-4-plan.md). Phase 5 (side by side with RockBot, read-only on real
-accounts) is under way: [phase 5 plan](docs/phase-5-plan.md).
+[phase 4 plan](docs/phase-4-plan.md).
+
+Phase 5 (side by side with RockBot v1, on real accounts) is closed. It ended early, when v2
+replaced v1 on 2026-12-18, so its week-long briefing comparison was not finished: see
+[how phase 5 ended](docs/phase-5-plan.md#how-it-ended). Phase 6, the decision whether to replace v1,
+was yes, and it is done: v2 is the RockBot that runs day to day. The scorecard lists
+[what live use has shown since](docs/scorecard.md#live-use-after-the-side-by-side-run), and the few
+checklist items that have only passed on test servers.
+
 Version 1.0.0 is in preview.
 
 ## Releases
 
 A release is a branch `release/v<version>` pushed from `main`, where `<version>` matches
 `<Version>` in `Directory.Build.props` (bump that in a PR first). The `Release` workflow builds
-and tests, pushes `ghcr.io/marimerllc/rockbot-{host,bridge,sandbox,web}:<version>` and creates
+and tests, pushes `ghcr.io/marimerllc/rockbot-{host,bridge,sandbox,web,ui}:<version>` and creates
 the GitHub release `v<version>` (marked a pre-release when the version has a suffix such as
 `-preview.1`). Point the `images:` of your kustomize overlay or `ROCKBOT_IMAGE_TAG` at it.
 

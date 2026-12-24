@@ -42,7 +42,11 @@ public sealed class AgentLoop
         _logger = logger;
         _time = time ?? TimeProvider.System;
         _homeZone = TimeZoneInfo.FindSystemTimeZoneById(options.HomeTimeZone);
+        Health = new ModelHealth(_time);
     }
+
+    /// <summary>Which models are held out of their chains; one per kernel, shared by every session.</summary>
+    internal ModelHealth Health { get; }
 
     /// <summary>The message an inbox input becomes.</summary>
     public static ChatMessage Render(InboxItem item) => new(ChatRole.User, item.Kind switch
@@ -54,14 +58,20 @@ public sealed class AgentLoop
 
     /// <summary>
     /// Runs one turn for the session on its pending inputs (or, after a restart, on where the cut
-    /// short run left off). Cancelling <paramref name="ct"/> leaves the run open, to resume.
+    /// short run left off). Cancelling the shutdown leaves the run open, to resume; a turn's own
+    /// cancel — the user's Stop — closes it here, even when it lands after the turn's work.
     /// </summary>
     /// <param name="handOn">
     /// Receives the run's outcome before the run is closed, so an outcome a restart interrupts is
     /// handed on again by the resumed run rather than lost.
     /// </param>
+    /// <param name="shutdown">
+    /// The shutdown's token: when it cancels, the run stays open for a restart to resume. A caller
+    /// that passes none keeps the old behaviour: <paramref name="ct"/>'s cancel leaves the run open.
+    /// </param>
     public async Task<TurnResult> RunTurnAsync(
-        string sessionId, Func<TurnEvent, ValueTask> emit, CancellationToken ct, Func<TurnResult, Task>? handOn = null)
+        string sessionId, Func<TurnEvent, ValueTask> emit, CancellationToken ct, Func<TurnResult, Task>? handOn = null,
+        CancellationToken shutdown = default)
     {
         var session = await _store.GetSessionAsync(sessionId, ct)
             ?? throw new InvalidOperationException($"No session '{sessionId}'.");
@@ -69,17 +79,25 @@ public sealed class AgentLoop
         var kinds = new List<string>();
         emit = Serialized(sessionId, emit, ct);
         await _store.SetOpenRunAsync(sessionId, runId, ct);
+        var metrics = KernelDiagnostics.StartRun(session, runId);
+        var outcome = "cancelled";
 
         try
         {
-            var result = await RunAsync(session, runId, emit, kinds, ct);
+            var result = await RunAsync(session, runId, emit, kinds, metrics, ct);
+            outcome = result.Error is not null ? "failed" : result.StopReason is not null ? "stopped" : "completed";
             if (handOn is not null)
                 await handOn(result);
             return result;
         }
         finally
         {
-            if (!ct.IsCancellationRequested)
+            metrics.End(outcome);
+            // The run stays open only when the shutdown cancels it, so a restart resumes it; a
+            // turn's own cancel — the user's Stop, #988 — closes it here, even when the stop lands
+            // after the turn's work. Without a shutdown token, ct's cancel is the reason to keep it.
+            var leaveOpen = (shutdown == default ? ct : shutdown).IsCancellationRequested;
+            if (!leaveOpen)
             {
                 await _store.SetOpenRunAsync(sessionId, null, CancellationToken.None);
                 await _mirror.SyncAsync(sessionId, CancellationToken.None);
@@ -88,7 +106,8 @@ public sealed class AgentLoop
     }
 
     private async Task<TurnResult> RunAsync(
-        SessionInfo session, string runId, Func<TurnEvent, ValueTask> emit, List<string> kinds, CancellationToken ct)
+        SessionInfo session, string runId, Func<TurnEvent, ValueTask> emit, List<string> kinds, KernelDiagnostics.RunMetrics metrics,
+        CancellationToken ct)
     {
         var sessionId = session.Id;
         await emit(new RunStarted(sessionId, runId));
@@ -108,11 +127,12 @@ public sealed class AgentLoop
             return new TurnResult(runId, kinds, null, null, error);
         }
 
+        var fellBack = new List<string>();
         try
         {
-            var (reply, stopReason) = await LoopAsync(sessionId, runId, model, emit, kinds, ct);
+            var (reply, stopReason) = await LoopAsync(sessionId, runId, model, emit, kinds, metrics, fellBack, ct);
             await emit(new RunFinished(sessionId, runId, stopReason));
-            return new TurnResult(runId, kinds, reply, stopReason, null);
+            return new TurnResult(runId, kinds, reply, stopReason, null, FallbackNote(fellBack));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -122,9 +142,12 @@ public sealed class AgentLoop
         {
             _logger.LogError(ex, "Run {RunId} in session {SessionId} failed", runId, sessionId);
             await emit(new RunFailed(sessionId, runId, ex.Message));
-            return new TurnResult(runId, kinds, null, null, ex.Message);
+            return new TurnResult(runId, kinds, null, null, ex.Message, FallbackNote(fellBack));
         }
     }
+
+    private static string? FallbackNote(List<string> fellBack) =>
+        fellBack.Count == 0 ? null : string.Join(" ", fellBack.Distinct());
 
     /// <summary>
     /// Wraps a listener so it gets one event at a time (parallel tool calls report concurrently)
@@ -191,11 +214,14 @@ public sealed class AgentLoop
     /// user only as its outcome, and item 10 (local) wrote the report beside its last tool call.
     /// </summary>
     private async Task<(string? Reply, string? StopReason)> LoopAsync(
-        string sessionId, string runId, ModelEntry model, Func<TurnEvent, ValueTask> emit, List<string> kinds, CancellationToken ct)
+        string sessionId, string runId, ModelEntry model, Func<TurnEvent, ValueTask> emit, List<string> kinds,
+        KernelDiagnostics.RunMetrics metrics, List<string> fellBack, CancellationToken ct)
     {
         var chatOptions = _tools.Functions.Count == 0 ? null : new ChatOptions { Tools = [.. _tools.Functions] };
         var said = new List<string>();
         string? Said() => said.Count == 0 ? null : string.Join("\n\n", said);
+        // The attachment bytes a run has loaded, so each is read from the database once per run.
+        var looked = new Dictionary<long, StoredAttachment>();
 
         for (var iteration = 0; ; iteration++)
         {
@@ -204,12 +230,13 @@ public sealed class AgentLoop
             if (await CapReachedAsync(runId, model, ct) is { } cap)
                 return (Said(), cap);
 
-            var (session, history, messages) = await BuildAsync(sessionId, ct);
-            if (_compactor.IsDue(model, messages) && await TryCompactAsync(session, runId, model, history, messages[0], ct))
-                (_, _, messages) = await BuildAsync(sessionId, ct);
+            var (session, history, messages) = await BuildAsync(sessionId, model, looked, ct);
+            var estimated = await _compactor.EstimateAsync(messages, ct);
+            if (_compactor.IsDue(model, messages, estimated)
+                && await TryCompactAsync(session, runId, model, history, messages[0], metrics, ct))
+                (_, _, messages) = await BuildAsync(sessionId, model, looked, ct);
 
-            var response = await StreamAsync(sessionId, runId, model, messages, chatOptions, emit, ct);
-            await RecordUsageAsync(sessionId, runId, model, response);
+            var response = await CallAsync(sessionId, runId, model, messages, estimated, chatOptions, looked, emit, metrics, fellBack, ct);
             await _store.AppendMessagesAsync(sessionId, response.Messages, ct);
             await _mirror.SyncAsync(sessionId, ct);
 
@@ -219,34 +246,107 @@ public sealed class AgentLoop
             if (calls.Count == 0)
                 return (Said(), null);
 
-            var results = await Task.WhenAll(calls.Select(call => InvokeAsync(sessionId, runId, call, kinds, emit, ct)));
+            var results = await Task.WhenAll(calls.Select(call => InvokeAsync(sessionId, runId, call, kinds, emit, metrics, ct)));
             await _store.AppendMessagesAsync(sessionId, [new ChatMessage(ChatRole.Tool, [.. results])], ct);
             // Inputs that arrived while the model and tools worked join this run here.
             await DeliverAsync(sessionId, runId, emit, kinds, ct);
         }
     }
 
-    private async Task<(SessionInfo Session, IReadOnlyList<StoredMessage> History, List<ChatMessage> Messages)> BuildAsync(
-        string sessionId, CancellationToken ct)
+    internal async Task<(SessionInfo Session, IReadOnlyList<StoredMessage> History, List<ChatMessage> Messages)> BuildAsync(
+        string sessionId, ModelEntry model, Dictionary<long, StoredAttachment> looked, CancellationToken ct)
     {
         var session = (await _store.GetSessionAsync(sessionId, ct))!;
         var history = await _store.GetMessagesAsync(sessionId, ct: ct);
         var workspace = await _workspace.LoadAsync(ct);
-        return (session, history, _prompts.Build(session, history, workspace, _time.GetUtcNow()));
+        var messages = _prompts.Build(session, history, workspace, _time.GetUtcNow());
+        await AttachAsync(sessionId, model, messages, looked, ct);
+        return (session, history, messages);
     }
+
+    /// <summary>
+    /// Puts the files a tool result saved back into the prompt, from their stored bytes. The message
+    /// built here is new, so the stored history keeps its text and the ids only; a model that has
+    /// taken the session's place and cannot be shown one is told what was there instead. The bytes
+    /// come from <paramref name="looked"/>, the run's cache, so each is read once per run.
+    /// </summary>
+    internal async Task AttachAsync(
+        string sessionId, ModelEntry model, List<ChatMessage> messages, Dictionary<long, StoredAttachment> looked, CancellationToken ct)
+    {
+        var ids = messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().SelectMany(ToolResult.AttachmentIds).ToList();
+        if (ids.Count == 0)
+            return;
+
+        var missing = ids.Where(id => !looked.ContainsKey(id)).Distinct().ToList();
+        if (missing.Count > 0)
+            foreach (var attachment in await _store.LoadAttachmentsAsync(missing, withData: true, ct))
+                looked[attachment.Id] = attachment;
+
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var message = messages[i];
+            var contents = new List<AIContent>();
+            var any = false;
+            foreach (var content in message.Contents)
+            {
+                if (content is not FunctionResultContent result || ToolResult.AttachmentIds(result) is not { Count: > 0 } attached)
+                {
+                    contents.Add(content);
+                    continue;
+                }
+
+                any = true;
+                // The text the model read then, and the file itself now, or what stands in for it.
+                var parts = new List<AIContent> { new TextContent(ToolResult.TextOf(result)) };
+                var shown = false;
+                foreach (var id in attached)
+                {
+                    if (!looked.TryGetValue(id, out var attachment))
+                        continue;
+                    if (FileMedia.CanTake(model, attachment.MediaType))
+                    {
+                        parts.Add(new DataContent(attachment.Data ?? [], attachment.MediaType));
+                        shown = true;
+                    }
+                    else
+                        parts.Add(new TextContent(Replaced(attachment.MediaType)));
+                }
+
+                // A model shown no file gets the texts as one string, not a list a text-only API
+                // would serialize as JSON; the ids stay with it, for the token estimate.
+                contents.Add(shown
+                    ? new FunctionResultContent(result.CallId, parts)
+                    : new FunctionResultContent(result.CallId, string.Join(" ", parts.OfType<TextContent>().Select(t => t.Text))));
+                contents[^1].AdditionalProperties = result.AdditionalProperties;
+            }
+
+            if (any)
+                messages[i] = new ChatMessage(message.Role, contents) { AuthorName = message.AuthorName, MessageId = message.MessageId };
+        }
+    }
+
+    /// <summary>What stands in place of a file the current model cannot be shown.</summary>
+    private static string Replaced(string mediaType) =>
+        mediaType == FileMedia.PdfMediaType
+            ? "(A PDF was shown here to an earlier model; the current model can't read it.)"
+            : "(An image was shown here to an earlier model; the current model can't see it.)";
 
     /// <summary>Compacts, or logs why it could not: a failed summary leaves the prompt as it was.</summary>
     private async Task<bool> TryCompactAsync(
-        SessionInfo session, string runId, ModelEntry model, IReadOnlyList<StoredMessage> history, ChatMessage system, CancellationToken ct)
+        SessionInfo session, string runId, ModelEntry model, IReadOnlyList<StoredMessage> history, ChatMessage system,
+        KernelDiagnostics.RunMetrics metrics, CancellationToken ct)
     {
         try
         {
-            return await _compactor.CompactAsync(
-                session, model, history, Compactor.Estimate(system), r => RecordUsageAsync(session.Id, runId, model, r), ct);
+            var compacted = await _compactor.CompactAsync(
+                session, model, history, Compactor.Estimate(system), r => RecordUsageAsync(session.Id, runId, model, r, metrics), ct);
+            KernelDiagnostics.Compacted(model.Alias, compacted ? "done" : "skipped");
+            return compacted;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Compaction of session {SessionId} failed; the run goes on uncompacted", session.Id);
+            KernelDiagnostics.Compacted(model.Alias, "failed");
             return false;
         }
     }
@@ -260,26 +360,148 @@ public sealed class AgentLoop
     {
         if (await _store.GetRunTokensAsync(runId, ct) >= _options.MaxTokensPerRun)
             return $"The run reached its limit of {_options.MaxTokensPerRun:N0} tokens.";
-
-        if (model.Price is null)
-            return null;
-        var local = TimeZoneInfo.ConvertTime(_time.GetUtcNow(), _homeZone);
-        var midnight = new DateTimeOffset(local.Date, _homeZone.GetUtcOffset(local.Date));
-        if (await _store.GetSpendSinceAsync(midnight, ct) >= _options.MaxSpendPerDay)
-            return $"Today's estimated model spend reached the daily limit of ${_options.MaxSpendPerDay:0.00}. Models with no price, such as a local one, still run.";
-        return null;
+        return await SpendCapReachedAsync(model, ct)
+            ? $"Today's estimated model spend reached the daily limit of ${_options.MaxSpendPerDay:0.00}. Models with no price, such as a local one, still run."
+            : null;
     }
 
-    private async Task RecordUsageAsync(string sessionId, string runId, ModelEntry model, ChatResponse response)
+    /// <summary>Whether the daily spend cap stops <paramref name="model"/>: only a priced one, past the cap.</summary>
+    internal async Task<bool> SpendCapReachedAsync(ModelEntry model, CancellationToken ct)
+    {
+        if (model.Price is null)
+            return false;
+        var local = TimeZoneInfo.ConvertTime(_time.GetUtcNow(), _homeZone);
+        var midnight = new DateTimeOffset(local.Date, _homeZone.GetUtcOffset(local.Date));
+        return await _store.GetSpendSinceAsync(midnight, ct) >= _options.MaxSpendPerDay;
+    }
+
+    /// <summary>
+    /// One model step on the session's model or, when that fails, on its fallbacks in order. A
+    /// transient error is retried on the same model with backoff (or the provider's retry-after); a
+    /// rate limit pauses the model and moves on; out of quota or a refused key holds it out for the
+    /// cooldown; a content filter moves on for this step only. Any other error (a prompt too long,
+    /// say) would fail on every model, so it fails the step. A fallback is skipped when the spend cap
+    /// stops it, when its context window is too small, or when it can't be shown a file the session's
+    /// model was shown. Its usage is recorded under its own alias, with the alias it stood in for.
+    /// </summary>
+    private async Task<ChatResponse> CallAsync(
+        string sessionId, string runId, ModelEntry primary, List<ChatMessage> messages, int estimated, ChatOptions? chatOptions,
+        Dictionary<long, StoredAttachment> looked, Func<TurnEvent, ValueTask> emit, KernelDiagnostics.RunMetrics metrics,
+        List<string> fellBack, CancellationToken ct)
+    {
+        var chain = new List<ModelEntry> { primary };
+        foreach (var alias in primary.Fallbacks ?? [])
+        {
+            if (_models.Find(alias) is { } fallback && !chain.Contains(fallback))
+                chain.Add(fallback);
+        }
+        var shown = Shown(messages);
+        var maxWait = TimeSpan.FromSeconds(_options.MaxRetryAfterSeconds);
+        Exception? failure = null;
+        ModelEntry? from = null;
+        string? reason = null;
+
+        for (var i = 0; i < chain.Count; i++)
+        {
+            var model = chain[i];
+            var next = i + 1;
+            bool Later() => chain.Skip(next).Any(m => Health.IsAvailable(m.Alias));
+            if (Health.Held(model.Alias) is { } held && Later())
+            {
+                (from, reason) = (from ?? model, reason ?? held);
+                continue;
+            }
+
+            if (i > 0)
+            {
+                if (await SpendCapReachedAsync(model, ct))
+                {
+                    _logger.LogWarning("Fallback {Alias} skipped in run {RunId}: the daily spend cap stops it", model.Alias, runId);
+                    continue;
+                }
+                messages = (await BuildAsync(sessionId, model, looked, ct)).Messages;
+                if (Shown(messages) < shown || estimated > model.ContextWindowTokens)
+                {
+                    _logger.LogWarning("Fallback {Alias} skipped in run {RunId}: it can't take this prompt (a file it can't see, or too long)", model.Alias, runId);
+                    continue;
+                }
+                _logger.LogWarning("Run {RunId}: {To} answers in place of {From}, which was {Reason}", runId, model.Alias, from!.Alias, reason);
+                await emit(new ModelFallback(sessionId, runId, from.Alias, model.Alias, reason!));
+            }
+
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    using var call = KernelDiagnostics.StartModelCall(model, i > 0 ? primary.Alias : null);
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var response = await StreamAsync(sessionId, runId, model, messages, chatOptions, emit, ct);
+                    await RecordUsageAsync(sessionId, runId, model, response, metrics, call, started, estimated, i > 0 ? primary.Alias : null);
+                    if (i > 0)
+                        fellBack.Add($"Fallback model '{model.Alias}' answered in place of '{from!.Alias}', which was {reason}.");
+                    return response;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    var (kind, retryAfter) = ModelErrors.Classify(ex);
+                    if (kind == ModelErrorKind.Unknown)
+                        throw;
+                    _logger.LogWarning(ex, "Model {Alias} failed ({Kind}, attempt {Attempt}) in run {RunId}", model.Alias, kind, attempt + 1, runId);
+                    (failure, from, reason) = (ex, model, ModelErrors.Describe(kind));
+                    var wait = retryAfter is { } asked ? (asked < maxWait ? asked : maxWait) : (TimeSpan?)null;
+
+                    if (kind is ModelErrorKind.QuotaExhausted or ModelErrorKind.HardError)
+                        Health.Hold(model.Alias, TimeSpan.FromMinutes(_options.ModelCooldownMinutes), reason);
+                    if (kind is ModelErrorKind.QuotaExhausted or ModelErrorKind.HardError or ModelErrorKind.ContentFilter)
+                        break;
+                    if (kind == ModelErrorKind.RateLimited)
+                    {
+                        wait ??= TimeSpan.FromSeconds(Math.Min(30, _options.MaxRetryAfterSeconds));
+                        Health.Hold(model.Alias, wait.Value, reason);
+                        // Waiting out a throttled model only queues behind the same limit: move on when something can.
+                        if (Later())
+                            break;
+                    }
+                    if (attempt >= _options.ModelRetries)
+                        break;
+                    var backoff = _options.ModelRetryDelaySeconds * Math.Pow(2, attempt) * (0.8 + Random.Shared.NextDouble() * 0.4);
+                    await Task.Delay(wait ?? TimeSpan.FromSeconds(backoff), _time, ct);
+                }
+            }
+        }
+
+        if (failure is null)
+            throw new InvalidOperationException($"Model '{primary.Alias}' is held back ({reason}) and no fallback could take this request.");
+        if (chain.Count == 1)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        throw new InvalidOperationException($"No model in the chain for '{primary.Alias}' could answer; the last was {reason}: {failure.Message}", failure);
+    }
+
+    /// <summary>How many files the prompt shows the model.</summary>
+    private static int Shown(List<ChatMessage> messages) =>
+        messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>()
+            .Sum(r => r.Result is IEnumerable<AIContent> parts ? parts.OfType<DataContent>().Count() : 0);
+
+    internal async Task RecordUsageAsync(
+        string sessionId, string runId, ModelEntry model, ChatResponse response, KernelDiagnostics.RunMetrics? metrics,
+        System.Diagnostics.Activity? call = null, long? started = null, int? contextTokens = null, string? fallbackFor = null)
     {
         if (response.Usage is not { } usage)
+        {
+            KernelDiagnostics.ModelCalled(metrics, model, response, 0, call, started, contextTokens);
             return;
+        }
         var input = usage.InputTokenCount ?? 0;
         var output = usage.OutputTokenCount ?? 0;
         var cached = usage.CachedInputTokenCount ?? 0;
         var write = usage.AdditionalCounts?.TryGetValue(ModelPrice.CacheWriteKey, out var w) == true ? w : 0;
         var cost = model.Price?.Cost(input, output, cached, write) ?? 0;
-        await _store.RecordUsageAsync(new UsageRecord(runId, sessionId, model.Alias, input, output, cached, write, cost));
+        KernelDiagnostics.ModelCalled(metrics, model, response, cost, call, started, contextTokens);
+        await _store.RecordUsageAsync(new UsageRecord(runId, sessionId, model.Alias, input, output, cached, write, cost, fallbackFor));
     }
 
     private static async Task<ChatResponse> StreamAsync(
@@ -316,12 +538,17 @@ public sealed class AgentLoop
     }
 
     private async Task<AIContent> InvokeAsync(
-        string sessionId, string runId, FunctionCallContent call, IReadOnlyList<string> kinds, Func<TurnEvent, ValueTask> emit, CancellationToken ct)
+        string sessionId, string runId, FunctionCallContent call, IReadOnlyList<string> kinds, Func<TurnEvent, ValueTask> emit,
+        KernelDiagnostics.RunMetrics metrics, CancellationToken ct)
     {
         var argumentsJson = JsonSerializer.Serialize(call.Arguments, AIJsonUtilities.DefaultOptions);
         await emit(new ToolCallStarted(sessionId, runId, call.CallId, call.Name, argumentsJson));
 
+        using var activity = KernelDiagnostics.StartTool(call.Name, call.CallId);
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var ok = false;
         string result;
+        IReadOnlyList<ToolAttachment>? handed = null;
         var function = _tools.Find(call.Name);
         if (function is null)
         {
@@ -332,11 +559,13 @@ public sealed class AgentLoop
             try
             {
                 var session = (await _store.GetSessionAsync(sessionId, ct))!;
+                var attachments = new List<ToolAttachment>();
                 var arguments = new AIFunctionArguments(call.Arguments)
                 {
                     Context = new Dictionary<object, object?>
                     {
                         [ToolSet.SessionKey] = session, [ToolSet.RunKey] = runId, [ToolSet.InputsKey] = kinds.ToArray(),
+                        [ToolSet.AttachmentsKey] = attachments,
                     },
                 };
                 var value = await function.InvokeAsync(arguments, ct);
@@ -347,6 +576,8 @@ public sealed class AgentLoop
                     JsonElement { ValueKind: JsonValueKind.String } e => e.GetString() ?? "",
                     _ => JsonSerializer.Serialize(value, AIJsonUtilities.DefaultOptions),
                 };
+                handed = attachments.Count > 0 ? attachments : null;
+                ok = true;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -359,7 +590,18 @@ public sealed class AgentLoop
             }
         }
 
+        KernelDiagnostics.ToolCalled(metrics, activity, call.Name, ok, started);
         await emit(new ToolCallFinished(sessionId, runId, call.CallId, result));
-        return new FunctionResultContent(call.CallId, result);
+
+        var content = new FunctionResultContent(call.CallId, result);
+        if (handed is null)
+            return content;
+
+        // The bytes stay in the database, not in the history: the prompt takes them back from the ids.
+        var ids = new List<long>();
+        foreach (var attachment in handed)
+            ids.Add(await _store.SaveAttachmentAsync(sessionId, attachment, ct));
+        content.AdditionalProperties = new() { [ToolResult.AttachmentsKey] = ids };
+        return content;
     }
 }

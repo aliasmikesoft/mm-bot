@@ -1,4 +1,5 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
 using Microsoft.Extensions.AI;
 using RockBot.Kernel;
 using OpenAI;
@@ -27,6 +28,21 @@ public sealed class ModelSettings
     public double? CachedInputPricePerMillion { get; set; }
 
     public double? CacheWritePricePerMillion { get; set; }
+
+    /// <summary>
+    /// Can the model be shown an image? Unset means the provider's default: yes on Anthropic, no
+    /// on an OpenAI-compatible endpoint, which may be a local model that takes text only.
+    /// </summary>
+    public bool? Images { get; set; }
+
+    /// <summary>Can the model be shown a PDF? Unset means the provider's default, as <see cref="Images"/> does.</summary>
+    public bool? Pdfs { get; set; }
+
+    /// <summary>
+    /// Aliases to try, in order, when this model fails a call (unavailable, rate limited, out of
+    /// quota, refused). Each is an alias of its own here and in the bridge; its own fallbacks are not followed.
+    /// </summary>
+    public List<string> Fallbacks { get; set; } = [];
 }
 
 /// <summary>The bridge as the Host sees it: where it is and the token the Host presents.</summary>
@@ -60,13 +76,41 @@ public static class ModelConfiguration
                 var price = settings.InputPricePerMillion is { } input
                     ? new ModelPrice(input, settings.OutputPricePerMillion ?? 0, settings.CachedInputPricePerMillion, settings.CacheWritePricePerMillion)
                     : null;
-                entries.Add(new ModelEntry(section.Key, client, settings.ContextWindowTokens, price));
+                entries.Add(new ModelEntry(section.Key, client, settings.ContextWindowTokens, price,
+                    Inputs(settings.Provider, settings), settings.Fallbacks));
             }
+        }
+
+        // A fallback that names no configured model is dropped here, not found missing at the worst moment.
+        var aliases = entries.Select(e => e.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var fallbacks = entries[i].Fallbacks ?? [];
+            foreach (var unknown in fallbacks.Where(f => !aliases.Contains(f) || f.Equals(entries[i].Alias, StringComparison.OrdinalIgnoreCase)))
+                logger.LogWarning("Model '{Alias}' names fallback '{Fallback}', which is not another available model; it is ignored", entries[i].Alias, unknown);
+            entries[i] = entries[i] with
+            {
+                Fallbacks = [.. fallbacks.Where(f => aliases.Contains(f) && !f.Equals(entries[i].Alias, StringComparison.OrdinalIgnoreCase))],
+            };
         }
         return new ModelCatalog(entries);
     }
 
-    /// <summary>A client for one alias; the bridge token goes where the provider key would.</summary>
+    /// <summary>What the model can look at: the setting when one is given, the provider's default otherwise.</summary>
+    internal static ModelInputs Inputs(string provider, ModelSettings settings)
+    {
+        var inputs = ModelInputs.None;
+        if (settings.Images ?? provider == "Anthropic")
+            inputs |= ModelInputs.Images;
+        if (settings.Pdfs ?? provider == "Anthropic")
+            inputs |= ModelInputs.Pdfs;
+        return inputs;
+    }
+
+    /// <summary>
+    /// A client for one alias; the bridge token goes where the provider key would. The SDKs don't
+    /// retry: the kernel does, and moves down the chain, which an SDK waiting out a 429 would defeat.
+    /// </summary>
     private static IChatClient? TryCreateClient(string alias, ModelSettings settings, string endpoint, string token, ILogger logger)
     {
         if (string.IsNullOrWhiteSpace(settings.ModelId))
@@ -79,11 +123,19 @@ public static class ModelConfiguration
         {
             case "Anthropic":
                 return AnthropicChatClientFactory.Create(
-                    token, settings.ModelId, endpoint, reasoningEffort: null, new AnthropicProviderOptions());
+                    token, settings.ModelId, endpoint, reasoningEffort: null, new AnthropicProviderOptions(),
+                    sdkRetries: false, httpClient: ProviderErrorHandler.CreateClient());
 
             case "OpenAICompatible":
-                return new OpenAIClient(new ApiKeyCredential(token), new OpenAIClientOptions { Endpoint = new Uri(endpoint) })
-                    .GetChatClient(settings.ModelId).AsIChatClient();
+                // Its tool messages carry text only; a file for the model to look at goes beside them.
+                return new ToolResultMediaChatClient(
+                    new OpenAIClient(new ApiKeyCredential(token), new OpenAIClientOptions
+                    {
+                        Endpoint = new Uri(endpoint),
+                        RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
+                        Transport = new HttpClientPipelineTransport(ProviderErrorHandler.CreateClient()),
+                    })
+                        .GetChatClient(settings.ModelId).AsIChatClient());
 
             default:
                 logger.LogWarning("Model '{Alias}' has an unknown provider '{Provider}'; it is not available", alias, settings.Provider);

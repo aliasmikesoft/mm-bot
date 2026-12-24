@@ -69,6 +69,9 @@ public sealed class BridgeOptions
     /// <summary>Push notifications to the user's phone (ntfy).</summary>
     public Push.PushSettings Push { get; set; } = new();
 
+    /// <summary>The user's location source (an OwnTracks Recorder); the kernel follows its time zone (#973).</summary>
+    public Location.LocationSettings Location { get; set; } = new();
+
     /// <summary>Most operations (tasks on servers) running at once, in all.</summary>
     public int MaxOperations { get; set; } = 20;
 
@@ -118,6 +121,9 @@ public sealed class BridgeOptions
 
     /// <summary>The sandbox's file API, for servers that move files (<see cref="McpServerSettings.Files"/>).</summary>
     public WorkspaceSettings Workspace { get; set; } = new();
+
+    /// <summary>The cheap decision model behind <c>/decide</c> (<c>rb decide</c>).</summary>
+    public DecisionSettings Decision { get; set; } = new();
 }
 
 /// <summary>Where the bridge reads and saves workspace files, with a token that can do only that.</summary>
@@ -154,6 +160,19 @@ public sealed class McpFileSettings
     /// A result naming an <c>attachmentId</c> is fetched and saved under <c>inbox/</c>.
     /// </summary>
     public Dictionary<string, Dictionary<string, string>> Downloads { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Why these settings cannot be used, or null. The staging path stays on the server's own
+    /// origin: an absolute or protocol-relative path would carry the server's keys to another host,
+    /// so it is refused here (and again, in <c>McpFiles.SendServerAsync</c>, before any header is sent).
+    /// </summary>
+    internal string? Problem() =>
+        !EndpointPath.StartsWith('/') || EndpointPath.StartsWith("//", StringComparison.Ordinal)
+        || EndpointPath.Contains("://", StringComparison.Ordinal) || EndpointPath.Contains('\\')
+        || EndpointPath.Contains('?') || EndpointPath.Contains('#')
+        || !Uri.TryCreate(EndpointPath, UriKind.Relative, out _)
+            ? "its Files EndpointPath must be a path on the server, such as /attachments"
+        : null;
 
     internal bool Moves(string tool) => Uploads.ContainsKey(tool) || Downloads.ContainsKey(tool);
 }
@@ -209,6 +228,15 @@ public sealed class McpAutoWatch
 
     /// <summary>What the agent does on a change, quoted as the user's: this configuration is theirs.</summary>
     public string? Instructions { get; set; }
+
+    /// <summary>A yes/no question the decision model asks of each change; a confident no doesn't wake the session.</summary>
+    public string? Condition { get; set; }
+
+    /// <summary>How sure a no must be to skip a change (default 0.9).</summary>
+    public double? MinConfidence { get; set; }
+
+    /// <summary>Changes in a row that may be skipped before one wakes the session anyway (default 6; 0: no limit).</summary>
+    public int? MaxSkips { get; set; }
 }
 
 /// <summary>One MCP server the bridge connects to.</summary>
@@ -307,7 +335,8 @@ public sealed class McpServerSettings
         // A static token beside OAuth would decide which credentials a request carries (lesson 13).
         : UsesOAuth && Headers.ContainsKey("Authorization") ? "it has both Auth \"oauth\" and an Authorization header"
         : UsesOAuth && OAuth.Problem() is { } oauth ? oauth
-        : null;
+        // A staging path that left the server's origin would carry its keys to another host.
+        : Files.Problem();
 
     internal static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 }

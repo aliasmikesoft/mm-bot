@@ -1,3 +1,9 @@
+---
+title: Parity scorecard
+parent: Project history
+nav_order: 8
+---
+
 # Parity scorecard
 
 Results of the parity checklist (RockBot's `design/mini-rockbot.md`) as each phase reaches its
@@ -136,9 +142,10 @@ Items 7 and 18 are not scenario files:
   live check signed in to a local Adjutant, in a real browser, and called it from both models.
   Silent refresh against a real server was not timed; the tests cover it. The public aggregator
   was not used, because its Google sign-in is not set up.
-- **18 (Foragent).** Not run: it needs an API key for a `MiniRockBot` caller in Foragent's
-  configuration. Nothing in the bridge is specific to a server, so Foragent is configured like any
-  other HTTP MCP server.
+- **18 (Foragent).** Not run in this phase (it passed
+  [in live use](#live-use-after-the-side-by-side-run) later): it needs an API key for a
+  `MiniRockBot` caller in Foragent's configuration. Nothing in the bridge is specific to a server,
+  so Foragent is configured like any other HTTP MCP server.
 
 ### What the transcripts show
 
@@ -426,11 +433,99 @@ All three agreed on every fact: the same events and overlap, the same unread cou
 
 ### Not run on real data
 
-- **Items 8, 9, 10, 11, 13, 14, 17 and 19** need writes to real accounts, agents that aren't connected (research, Foragent, a second A2A agent), inbound A2A exposed beyond the cluster, or a planted email. They passed on test servers in phases 2–4.
+- **Items 8, 9, 10, 11, 13, 14 and 19** need writes to real accounts, agents that aren't connected (research, Foragent, a second A2A agent), inbound A2A exposed beyond the cluster, or a planted email. They passed on test servers in phases 2–4.
 - **Items 2 and 5** passed there too, and real accounts would add nothing.
 - **Item 12** is SocialAgent over A2A. Mini's SocialAgent agent is `writes`, so every message needs approval during the read-only stretch. The social task above used SocialAgent's read-only MCP tools instead.
-- **Still to come:**
-  - Item 6, a schedule in local time: the briefing schedules fire from Monday, 2026-12-14, 10:00 America/Chicago.
-  - Item 7, the silent token refresh: wait for scheduler's first token to expire.
-  - Item 15, a push to the phone: the test message reached the ntfy topic, and the user still has to confirm the phone received it.
-  - Item 21, the briefing: stage 5.3.
+- **Items 6, 7, 15, 17 and 21** were still to come at stage 5.2. The next section has what became of them.
+
+## Live use, after the side-by-side run
+
+v2 replaced v1 on 2026-12-18 UTC, which closed phase 5
+([how it ended](phase-5-plan.md#how-it-ended)). This section was written on 2026-12-23 from the
+live deployment's own records: its sessions, approvals, operations and usage ledgers, and the
+bridge's log. These are things that happened in daily use or in a check on the live system, not
+scripted runs. "Pass" means the records show it, or, for item 15, that the user confirmed it.
+
+| Item | What | Result | Evidence |
+|---|---|---|---|
+| 6 | Schedule in local time | pass at home; travel only on test servers | The weekday briefing started at 10:00 America/Chicago on all six days it ran (December 14–18 and 21), and each result reached the feed |
+| 7 | OAuth: sign in, then a silent refresh | pass | The scheduler's token was refreshed 30 times between December 21 and 23, with no sign-in |
+| 8 | Approval, then the action runs | pass | 49 calls to real servers were decided: 42 approved and run (one came back as an error), 7 rejected. Some were deliberate checks of the gate. Six rules were proposed from repeated approvals, and the user accepted each one. Pushes reach the phone (item 15); an approval's own push was not checked separately |
+| 9 | Watch a poll, act on the milestone | failed first, then pass | See below |
+| 12 | A2A to SocialAgent | not run | The live operations ledger holds no A2A task. SocialAgent is used through its MCP tools, and its A2A entry has been removed |
+| 15 | Notification on the phone | pass | The user confirmed on 2026-12-23 that notifications arrive on their phone |
+| 17 | Check a rendered page | partly | `strong` wrote a page, rendered it with `render_html` and described the screenshot correctly (December 20). Finding and fixing a fault, which is what the item asks, has not been tried: `scenarios/item17-render.json` is not yet run |
+| 18 | Authenticated browsing through Foragent | pass | Signed in to a real site with a stored credential the model never saw, and read a page that needs the sign-in (December 17) |
+| 21 | The daily briefing beside v1 | not finished | See below |
+
+Items 10, 11, 13, 14 and 19 have still only passed on test servers.
+
+### Item 9: the first real poll was missed
+
+- On December 14 the last vote on a real poll came in and v2 didn't act on it: the briefing only
+  listed the scheduler's email. The model had set no watch, though it had in the scripted runs.
+- Two fixes followed (MarimerLLC/mini-rockbot#35). The bridge now sets the watch itself after the
+  agent creates or changes a poll, and the briefing treats the scheduler's milestone emails as
+  things to act on.
+- On December 17 the user asked v2 to listen for responses to the next poll. `local` set the
+  watch. When everyone had voted, a day later, it reported the tally and the times that worked
+  without being reminded, and left the decision to the user, as instructed.
+
+### Item 21: no comparison
+
+v2's briefing ran on four mornings before v1 stopped:
+
+| Date | Model | Model calls | Input | Cached | Output | Cost (USD) |
+|---|---|---|---|---|---|---|
+| 2026-12-14 | strong | 4 | 117,813 | 69,784 | 5,469 | 0.18 |
+| 2026-12-15 | local | 14 | 542,885 | 474,616 | 9,783 | 0 |
+| 2026-12-16 | strong | 7 | 349,759 | 271,300 | 6,276 | 0.29 |
+| 2026-12-17 | local | 22 | 1,537,799 | 1,282,679 | 7,887 | 0 |
+
+- No verdict on which briefing was better was recorded, and v1's costs for those days were not
+  collected. So neither half of the item, quality or cost, has an answer.
+- The prompt also changed during the week (a rule for poll emails on December 14, and leave to
+  propose actions on December 15), so the later runs were not a copy of v1's briefing.
+
+## Vision (#968)
+
+The scenario itself is not run yet. The same steps passed by hand on the live system on 2026-12-18:
+`strong` made a chart, read it back, and named each bar's label, colour and height correctly.
+
+`scenarios/vision-chart.json` covers it: the agent makes a bar chart with known
+labels and colours, saves it under `results/`, reads it back and reports what the bars show.
+
+It needs a model that can be shown images. `strong` (Anthropic) can, and does by default; `local`
+is text-only unless its alias sets `Images`, and on one the read says the model can't see images,
+which the scenario's second step fails on. Run it with `-m strong`.
+
+A PDF looks the same way: `read` on one sends its pages to a model that takes PDFs, and says so
+when the current one does not. No scenario covers a PDF yet.
+
+## Office files (#978)
+
+`scenarios/office-files.json` reads a Word, an Excel, a PowerPoint and a PDF file end to end. The
+files sit on a test drive in the test MCP server (`tools/RockBot.TestMcp/Drive`, made by
+`make-files.py`; the content is made up), served the way onedrive-mcp serves them:
+`download_file` stages the file, and the bridge saves it under `inbox/` (`compose.testdrive.yaml`).
+The questions need the brief's budget table, a workbook's summary and targets, a count over its
+3,000 order rows (too many to read whole), a date that is only in a slide's speaker notes, and a
+clause on the PDF's second page.
+
+| Item | Scenario | Model | Run | Result | Model calls | Input | Cached | Output | Cost (USD) | Wall (s) | Interventions |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 978 | Read Word, Excel, PowerPoint and PDF files downloaded from OneDrive | local | 2026-12-19 | pass | 18 | 126,028 | 121,791 | 2,253 | 0 | 23 | 0 |
+| 978 | | strong | 2026-12-19 | pass | 17 | 165,857 | 152,828 | 2,484 | 0.0727 | 41 | 0 |
+
+What the transcripts show:
+
+- Nothing was missing. Each file was read with the sandbox's libraries: python-docx (paragraphs
+  and tables), openpyxl, python-pptx (shapes first, then the notes when the slides had no date)
+  and pypdf. No result was large: the model printed the first rows of each sheet and counted the
+  orders with a short script rather than reading them.
+- In a first run, the workbook's orders didn't add up to its summary sheet. The model answered
+  from the summary, checked it against the orders, and said that they disagreed. The files were
+  made consistent after that run.
+- `local` is text-only, so `read` can't send the PDF's pages to it; it used pypdf without being
+  told. `strong` could have had the pages read to it, but it used pypdf too, and pandoc for the
+  Word brief.

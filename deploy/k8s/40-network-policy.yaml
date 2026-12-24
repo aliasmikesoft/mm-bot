@@ -1,28 +1,31 @@
 # Who may talk to whom. Compose gets this from its networks; here the cluster enforces it.
 #
 #   clients (tailscale proxy) -> host -> bridge -> the world
+#   browsers (tailscale proxy) -> ui -> host
 #                                host -> sandbox -> bridge (MCP search and call only)
 #                                          bridge -> sandbox (files for MCP servers only)
 #                                          bridge -> web -> the public internet
+#   host, bridge, web -> an OTLP collector in the cluster (port 4317/4318; telemetry)
 #
-# Everything not allowed below is dropped, in and out, for every pod in the namespace.
+# Everything not allowed below is dropped, in and out, for every RockBot v2 pod. Other pods in the
+# namespace are not selected, so these policies don't touch them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: default-deny
-  namespace: minirockbot
+  name: rockbot-v2-default-deny
+  namespace: rockbot
 spec:
-  podSelector: {}
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2 } }
   policyTypes: [Ingress, Egress]
 ---
-# Every pod may look up the Services' names.
+# Every v2 pod may look up the Services' names.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: dns
-  namespace: minirockbot
+  name: rockbot-v2-dns
+  namespace: rockbot
 spec:
-  podSelector: {}
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2 } }
   policyTypes: [Egress]
   egress:
     - to:
@@ -36,22 +39,23 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: host
-  namespace: minirockbot
+  name: rockbot-v2-host
+  namespace: rockbot
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: host } }
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: host } }
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: tailscale } }
       ports: [{ port: 8080, protocol: TCP }]
     - from:
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: bridge } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: bridge } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: ui } }
       ports: [{ port: 8080, protocol: TCP }]
   egress:
     - to:
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: bridge } }
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: sandbox } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: bridge } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: sandbox } }
       ports: [{ port: 8080, protocol: TCP }]
 ---
 # The sandbox: the Host calls it, and the bridge reads and saves files for MCP servers (its token
@@ -59,19 +63,19 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: sandbox
-  namespace: minirockbot
+  name: rockbot-v2-sandbox
+  namespace: rockbot
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: sandbox } }
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: sandbox } }
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: host } }
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: bridge } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: host } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: bridge } }
       ports: [{ port: 8080, protocol: TCP }]
   egress:
     - to:
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: bridge } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: bridge } }
       ports: [{ port: 8080, protocol: TCP }]
 ---
 # The bridge: called by the Host and the sandbox; the only pod with a route out (model
@@ -80,15 +84,15 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: bridge
-  namespace: minirockbot
+  name: rockbot-v2-bridge
+  namespace: rockbot
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: bridge } }
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: bridge } }
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: host } }
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: sandbox } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: host } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: sandbox } }
       ports: [{ port: 8080, protocol: TCP }]
   egress:
     - {}
@@ -98,14 +102,14 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: web
-  namespace: minirockbot
+  name: rockbot-v2-web
+  namespace: rockbot
 spec:
-  podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: web } }
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: web } }
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        - podSelector: { matchLabels: { app.kubernetes.io/name: minirockbot, app.kubernetes.io/component: bridge } }
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: bridge } }
       ports: [{ port: 8080, protocol: TCP }]
   egress:
     - to:
@@ -115,3 +119,48 @@ spec:
         - ipBlock:
             cidr: ::/0
             except: ["fc00::/7", "fe80::/10", "64:ff9b::/96", "2002::/16"]
+---
+# The web UI: browsers reach it through the tailscale ingress; it reaches the Host, and HTTPS on
+# the public internet only for Google sign-in (Auth__*), which swaps the code for tokens there.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rockbot-v2-ui
+  namespace: rockbot
+spec:
+  podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: ui } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: tailscale } }
+      ports: [{ port: 8080, protocol: TCP }]
+  egress:
+    - to:
+        - podSelector: { matchLabels: { app.kubernetes.io/name: rockbot-v2, app.kubernetes.io/component: host } }
+      ports: [{ port: 8080, protocol: TCP }]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8]
+        - ipBlock:
+            cidr: ::/0
+            except: ["fc00::/7", "fe80::/10", "64:ff9b::/96", "2002::/16"]
+      ports: [{ port: 443, protocol: TCP }]
+---
+# Telemetry: the Host, the bridge and the web server send OTLP (gRPC 4317, HTTP 4318) to a
+# collector in the cluster when the rockbot-v2-telemetry ConfigMap turns it on. The bridge may
+# reach anything already. The sandbox never gets this: model-written code runs there.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rockbot-v2-telemetry
+  namespace: rockbot
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/name, operator: In, values: [rockbot-v2] }
+      - { key: app.kubernetes.io/component, operator: In, values: [host, web] }
+  policyTypes: [Egress]
+  egress:
+    - to: [{ namespaceSelector: {} }]
+      ports: [{ port: 4317, protocol: TCP }, { port: 4318, protocol: TCP }]

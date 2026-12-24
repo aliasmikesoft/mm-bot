@@ -1,8 +1,18 @@
+---
+title: Web UI plan
+parent: Project history
+nav_order: 9
+---
+
 # Web UI plan: RockBot v1's Blazor UI on v2's AG-UI Host
 
 Decision (Rocky, 2026-12-17, with the v2 swap): v2's main web UI is RockBot v1's Blazor Server
 UI, moved onto v2's Host. The plain client in `src/RockBot.Host/ui/` stays as a small fallback
 console until the Blazor UI has parity; whether to drop it then is a later call.
+
+Retired (Rocky, 2026-12-21): with parity reached, the plain client is removed and the Blazor UI
+takes over the Host's old address; the Host keeps `/mcp-oauth` there and gets its own address for
+the CLI (see `deploy/k8s/50-ingress.yaml`).
 
 ## What changes from v1
 
@@ -14,11 +24,15 @@ exists in v2. v2's Host speaks AG-UI and plain HTTP:
 | --- | --- |
 | `POST /agui` (SSE) | a run: text, tool calls and results, `rockbot.stopped` |
 | `GET /agui/threads`, `/agui/threads/{id}/messages` | thread list and history |
+| `POST /agui/threads/{id}/cancel` | Stop: stops the run the thread is working on (#988) |
+| `PATCH /agui/threads/{id}` | Rename a conversation: sets or clears its title (the picker labels threads with their title, the id while they have none) |
+| `DELETE /agui/threads/{id}` | Remove a conversation: the Host archives it — it leaves the picker, nothing is deleted; 409 while its run is working or an active schedule owns it, and the header's pencil and trash buttons show that |
 | `GET /agui/notify` (SSE, `Last-Event-ID`) | the feed: `rockbot.notification` (schedules, watches, finished operations, event runs) |
 | `/approvals`, `/approvals/proposals`, `/approvals/rules` | waiting calls, approve (once or `repeatMinutes`), reject, rule proposals |
 | `/operations`, `/operations/{id}/cancel|answer` | MCP tasks, A2A tasks, watches, questions |
 | `/mcp/signin`, `/mcp/signout` | OAuth sign-in to MCP servers |
 | `/workspace/files`, `/workspace/download` | Files tab and previews |
+| `POST /workspace/uploads` | attaching files to a message |
 | `/usage` | usage and spend |
 
 So the port keeps v1's look and components and replaces its plumbing: a new UI-side state
@@ -44,6 +58,9 @@ model fed by AG-UI and HTTP, not v1's `ChatState`.
 - Inline results: images, SVG and HTML from the workspace render inline in a sandboxed iframe
   (`sandbox allow-scripts`, opaque origin, served with a CSP), as v1 did for attachments; the
   Files tab previews the same types.
+- Attaching files: upload with `POST /workspace/uploads` and send the returned paths as
+  `forwardedProps.attachments` of the run, as the plain client does; the agent reads the
+  files with its normal tools.
 - Deploy: `ui/RockBot.Ui/Dockerfile`, image `rockbot-ui`, a Compose service, and
   `deploy/k8s/24-ui.yaml` with a NetworkPolicy (ingress from the tailscale namespace, egress to
   the Host only). The release workflow pushes `rockbot-ui` too.
@@ -63,10 +80,13 @@ model fed by AG-UI and HTTP, not v1's `ChatState`.
    forms; operations list with cancel; MCP sign-in banner.
 5. **UI.5 Files and usage; parity check.** Files tab with previews and download, usage view;
    a side-by-side check against the plain client's tabs; live deploy behind its own ingress.
+   UI.5b (rockbot issue #988) added the v1 extras: composer attachments (uploaded to the Host,
+   sent as `forwardedProps.attachments`), a Simple/Detailed view toggle, a per-thread
+   transcript cache and browser-local saved responses. Thumbs up/down and plan display are left
+   out on purpose: v2 has nowhere to record feedback and no plan tool.
 
 Each stage is checked live against a local Compose stack (Playwright, headless) before merge.
 
 ## Open for later
 
-- Whether to retire the plain client once UI.5 lands.
 - Push and phone: unchanged (ntfy from the bridge).

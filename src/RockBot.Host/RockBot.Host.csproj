@@ -12,13 +12,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\RockBot.Kernel\RockBot.Kernel.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <!-- The browser client, served by WebUiEndpoints. -->
-    <Content Remove="ui\**" />
-    <None Remove="ui\**" />
-    <EmbeddedResource Include="ui\**" LogicalName="ui/%(Filename)%(Extension)" />
+    <ProjectReference Include="..\RockBot.Telemetry\RockBot.Telemetry.csproj" />
   </ItemGroup>
 
   <ItemGroup>

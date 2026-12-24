@@ -213,6 +213,14 @@ internal sealed class McpGateway(
     /// </summary>
     public async Task<McpCallResponse> CallAsync(McpCallRequest request, string caller, CancellationToken ct, bool approved = false)
     {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var response = await CallUnmeasuredAsync(request, caller, ct, approved);
+        BridgeDiagnostics.Called(request.Server?.Trim(), request.Tool?.Trim(), agents.Settings(request.Server?.Trim() ?? "") is not null, caller, response, started);
+        return response;
+    }
+
+    private async Task<McpCallResponse> CallUnmeasuredAsync(McpCallRequest request, string caller, CancellationToken ct, bool approved)
+    {
         var name = request.Server?.Trim() ?? "";
         var toolName = request.Tool?.Trim() ?? "";
         var agent = agents.Settings(name);
@@ -281,6 +289,18 @@ internal sealed class McpGateway(
             : McpCallResponse.Fail("failed", $"MCP server '{name}' failed the call twice: {McpConnector.Describe(second.Failure!)}.");
     }
 
+    /// <summary>A tool's input schema, to check arguments the user changed (#975); null when its server isn't connected.</summary>
+    internal JsonElement? InputSchemaOf(string server, string tool)
+    {
+        if (!options.CurrentValue.Servers.ContainsKey(server) && options.CurrentValue.Agents.ContainsKey(server))
+            return AgentSchema;
+        return connections.TryGet(server, out var connected) && connected.Tools.FirstOrDefault(t => t.Name == tool) is { } found
+            ? found.ProtocolTool.InputSchema : null;
+    }
+
+    private static readonly JsonElement AgentSchema = JsonDocument.Parse(
+        """{"type":"object","properties":{"message":{"type":"string"},"operation":{"type":"string"}},"required":["message"],"additionalProperties":false}""").RootElement;
+
     /// <summary>
     /// A message to an A2A agent: tool <c>send</c> with <c>{"message": "..."}</c>, through the same
     /// gate as a tool call, with the agent's <c>Effect</c>.
@@ -341,7 +361,7 @@ internal sealed class McpGateway(
         _ = push.ApprovalAsync(id, name, toolName, effect, request.Session, ApprovalGate.Redact(arguments), CancellationToken.None);
         return McpCallResponse.Fail("waiting-for-approval",
             $"{what}, so it waits for the user's approval as {id}. " +
-            $"Tell the user: they approve or reject it in the web client (in this chat or the Approvals tab), " +
+            $"Tell the user: they approve or reject it in the web UI (in this chat or its Approvals panel), " +
             $"or with `rockbot approve {id}` or `rockbot reject {id}`. " +
             "Don't call it again. " +
             (string.IsNullOrWhiteSpace(request.Session)

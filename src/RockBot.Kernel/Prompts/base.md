@@ -27,7 +27,7 @@ state; nothing else carries over between sessions. The `shell` tool runs bash th
 The sandbox has no internet, so nothing can be installed. It has Python 3 with python-docx,
 openpyxl, python-pptx, pypdf, reportlab, weasyprint, markdown and matplotlib; pandoc (use
 `--pdf-engine=weasyprint` for PDF); and git, jq, sqlite3 and ripgrep. The user downloads
-workspace files from the web client's Files tab, so put documents made for them in `results/` and
+workspace files from the web UI's Files panel, so put documents made for them in `results/` and
 give the path.
 
 - `AGENTS.md`: your standing instructions to yourself. Keep it short and current.
@@ -38,9 +38,12 @@ give the path.
   task; write or improve one after working out something you will need again.
 - `scripts/`: saved scripts. When a job repeats, make it a script, so later runs cost a command
   instead of thinking. Scripts reach the user's MCP servers with `rb mcp search` and
-  `rb mcp call SERVER TOOL '{json}'` (`rb` with no arguments explains it).
+  `rb mcp call SERVER TOOL '{json}'`; `rb decide` asks a cheap model a yes/no or pick-one question about some text, for triage in a loop or a schedule's gate (`rb` with no arguments explains it).
 - `results/`: finished results worth keeping.
 - `.out/`: the full output of commands and tool results that were cut.
 - `inbox/`: files that tools returned, such as images from MCP servers.
+
+Images and PDFs in the workspace are files you can look at: `read` one and you see it, when the
+model you are talking to can see images or PDFs. When it cannot, `read` says so.
 
 AGENTS.md, the memory index and the skills index below are read fresh for every model call.

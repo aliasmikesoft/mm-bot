@@ -10,13 +10,21 @@ namespace RockBot.Host;
 
 /// <summary>
 /// The AG-UI channel: <c>POST /agui</c> puts a message in a thread's inbox and streams the run that takes it as server-sent
-/// events; <c>GET /agui/threads</c> lists the threads a client may show and <c>GET /agui/threads/{id}/messages</c>
-/// returns one's history.
+/// events; <c>GET /agui/threads</c> lists the threads a client may show, <c>GET /agui/threads/{id}/messages</c>
+/// returns one's history, <c>POST /agui/threads/{id}/cancel</c> stops the run a thread is working on,
+/// <c>PATCH /agui/threads/{id}</c> names or clears a thread's, and <c>DELETE /agui/threads/{id}</c>
+/// archives one — nothing is hard-deleted.
 /// </summary>
 public static class AgUiEndpoints
 {
     /// <summary>Key in <c>forwardedProps</c> that names the model alias: a new thread's, or the one an existing thread switches to.</summary>
     public const string ModelProperty = "model";
+
+    /// <summary>Key in <c>forwardedProps</c> that carries the workspace paths of the files attached to the message.</summary>
+    public const string AttachmentsProperty = "attachments";
+
+    /// <summary>Most attachments one run may carry.</summary>
+    private const int MaxAttachments = 20;
 
     private static readonly AGUIJsonSerializerContext Json = new(
         new JsonSerializerOptions(AGUIJsonSerializerContext.Default.Options)
@@ -29,8 +37,19 @@ public static class AgUiEndpoints
         app.MapPost("/agui", RunAsync);
         app.MapGet("/agui/threads", ThreadsAsync);
         app.MapGet("/agui/threads/{threadId}/messages", HistoryAsync);
+        app.MapPost("/agui/threads/{threadId}/cancel", CancelAsync);
+        app.MapPatch("/agui/threads/{threadId}", PatchThreadAsync);
+        app.MapDelete("/agui/threads/{threadId}", DeleteThreadAsync);
         app.MapGet("/agui/notify", NotifyAsync);
     }
+
+    /// <summary>
+    /// Stops the run a thread is working on (#988): the kernel cancels its turn, closes the run and
+    /// notes the stop, so the thread's stream ends with <c>rockbot.stopped</c>. Only a user
+    /// thread's open run can be stopped; the body says whether a run was actually stopped.
+    /// </summary>
+    private static async Task<IResult> CancelAsync(string threadId, SessionRunner runner, CancellationToken ct) =>
+        Results.Ok(new { stopped = await runner.CancelTurnAsync(threadId, ct) });
 
     private static async Task RunAsync(
         HttpContext context, SessionRunner runner, KernelStore store, KernelOptions options, IModelCatalog models,
@@ -49,9 +68,21 @@ public static class AgUiEndpoints
         }
 
         var text = input?.Messages?.OfType<AGUIUserMessage>().LastOrDefault()?.Content.ToString();
-        if (input is null || string.IsNullOrWhiteSpace(input.ThreadId) || string.IsNullOrWhiteSpace(text))
+        if (input is null || string.IsNullOrWhiteSpace(input.ThreadId))
         {
-            await RefuseAsync(context, "A run needs a threadId and a user message.");
+            await RefuseAsync(context, "A run needs a threadId.");
+            return;
+        }
+        var (attachments, attachmentError) = ReadAttachments(input.ForwardedProperties);
+        if (attachmentError is not null)
+        {
+            await RefuseAsync(context, attachmentError);
+            return;
+        }
+        // A run may carry attachments and no text; it is refused only when it carries neither.
+        if (string.IsNullOrWhiteSpace(text) && attachments.Count == 0)
+        {
+            await RefuseAsync(context, "A run needs a user message or an attachment.");
             return;
         }
 
@@ -83,7 +114,7 @@ public static class AgUiEndpoints
             events.Writer.TryWrite(e);
             return ValueTask.CompletedTask;
         });
-        var inboxId = await runner.SubmitAsync(input.ThreadId, "user", text, ct);
+        var inboxId = await runner.SubmitAsync(input.ThreadId, "user", UserInput.WithAttachments(text, attachments), ct);
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime.ApplicationStopping);
         string? runId = null;
@@ -201,9 +232,46 @@ public static class AgUiEndpoints
             threads = sessions.Select(s => new
             {
                 id = s.Session.Id, kind = s.Session.Kind, model = s.Session.Model, created = s.Session.CreatedAt,
-                lastActivity = s.LastActivity, running = s.Session.OpenRun is not null,
+                lastActivity = s.LastActivity, running = s.Session.OpenRun is not null, title = s.Session.Title,
             }),
         });
+    }
+
+    /// <summary>The body of a thread PATCH: the title to give the thread; null (or left out)
+    /// clears it.</summary>
+    public sealed record PatchThreadBody(string? Title);
+
+    /// <summary>Names a thread (<c>PATCH /agui/threads/{id}</c>): the title it carries from then
+    /// on, or null to clear it back to its id. 404 for a thread the Host doesn't know; 400 for a
+    /// title over <see cref="KernelStore.MaxTitleChars"/> characters — refused, not truncated.</summary>
+    private static async Task<IResult> PatchThreadAsync(string threadId, PatchThreadBody? body, KernelStore store, CancellationToken ct)
+    {
+        if (await store.GetSessionAsync(threadId, ct) is null)
+            return Results.NotFound();
+        var title = body?.Title;
+        if (title is not null && title.Trim().Length > KernelStore.MaxTitleChars)
+            return Results.Json(new { error = $"A title carries at most {KernelStore.MaxTitleChars} characters." },
+                statusCode: StatusCodes.Status400BadRequest);
+        await store.SetSessionTitleAsync(threadId, title, ct);
+        return Results.NoContent();
+    }
+
+    /// <summary>Removes a thread (<c>DELETE /agui/threads/{id}</c>): the Host archives it — it
+    /// leaves the thread list, and nothing is deleted. 404 for a thread the Host doesn't know;
+    /// 409 while its run is working, or while an enabled schedule owns it — the message says
+    /// what to stop or cancel first. Archiving one already archived is 204 all the same.</summary>
+    private static async Task<IResult> DeleteThreadAsync(string threadId, KernelStore store, CancellationToken ct)
+    {
+        var session = await store.GetSessionAsync(threadId, ct);
+        if (session is null)
+            return Results.NotFound();
+        if (session.OpenRun is not null)
+            return Results.Problem("This conversation is working. Stop it first.", statusCode: StatusCodes.Status409Conflict);
+        if (await store.GetActiveScheduleForSessionAsync(threadId, ct) is not null)
+            return Results.Problem("This conversation belongs to an active schedule. Cancel the schedule first.",
+                statusCode: StatusCodes.Status409Conflict);
+        await store.ArchiveSessionAsync(threadId, ct);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> HistoryAsync(string threadId, KernelStore store, CancellationToken ct)
@@ -259,6 +327,13 @@ public static class AgUiEndpoints
             case RunFailed e:
                 yield return new RunErrorEvent { Code = "run_failed", Message = e.Message };
                 break;
+            case ModelFallback e:
+                yield return new CustomEvent
+                {
+                    Name = "rockbot.model_fallback",
+                    Value = JsonSerializer.SerializeToElement(new { from = e.From, to = e.To, reason = e.Reason }),
+                };
+                break;
         }
     }
 
@@ -268,6 +343,39 @@ public static class AgUiEndpoints
         && model.ValueKind == JsonValueKind.String
             ? model.GetString()
             : null;
+
+    /// <summary>
+    /// The attachment paths a run carries in <c>forwardedProps</c>, or the reason they are refused.
+    /// Each path must name a file under <c>inbox/uploads/</c>; whether the file exists is not checked.
+    /// </summary>
+    private static (IReadOnlyList<string> Attachments, string? Error) ReadAttachments(JsonElement? forwardedProps)
+    {
+        if (forwardedProps is not { ValueKind: JsonValueKind.Object } props
+            || !props.TryGetProperty(AttachmentsProperty, out var value))
+            return ([], null);
+
+        if (value.ValueKind != JsonValueKind.Array)
+            return ([], $"The '{AttachmentsProperty}' property must be an array of paths.");
+        if (value.GetArrayLength() > MaxAttachments)
+            return ([], $"A run carries at most {MaxAttachments} attachments.");
+
+        var paths = new List<string>();
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+                return ([], $"Each '{AttachmentsProperty}' entry must be a path.");
+            var path = item.GetString()!.Replace('\\', '/');
+            if (!IsUploadPath(path))
+                return ([], $"'{path}' is not a path under inbox/uploads/.");
+            paths.Add(path);
+        }
+        return (paths, null);
+    }
+
+    /// <summary>True for an upload path: not rooted, under <c>inbox/uploads/</c>, with no <c>.</c>, <c>..</c> or empty segment.</summary>
+    private static bool IsUploadPath(string path) =>
+        path.StartsWith("inbox/uploads/", StringComparison.Ordinal)
+        && path.Split('/').All(segment => segment.Length > 0 && segment != "." && segment != "..");
 
     private static async Task RefuseAsync(HttpContext context, string message)
     {
