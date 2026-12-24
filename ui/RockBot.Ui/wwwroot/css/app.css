@@ -614,6 +614,21 @@ button.activity-icon:not(.active):focus-visible,
 
 /* ── Message content (rendered markdown) ───────────────────────────────── */
 
+/* Fork change (aliasmikesoft/mm-bot): rendered agent text paints only inside its own box.
+   MarkdownTests checks that every such box is listed. */
+.message-content,
+.saved-view-content,
+.mcp-question-message {
+    contain: paint;
+}
+
+/* So a table or chart wider than its box is scrolled to, not cut off. */
+.message-content,
+.saved-view-content,
+.mcp-question-message {
+    overflow-x: auto;
+}
+
 .message-content {
     line-height: var(--rb-leading-normal);
 }
