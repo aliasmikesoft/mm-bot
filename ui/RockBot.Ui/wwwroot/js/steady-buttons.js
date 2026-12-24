@@ -6,7 +6,7 @@
 // The keyboard is not held back: focus does not move with the page.
 (function () {
     const HOLD_MS = 700;
-    const NOTICE = 'That click was not counted: the page had just moved, been clicked or been returned to. Wait a second, then click again.';
+    const NOTICE = 'Click not counted: the page had just changed. Wait a second, then click again.';
     const NOTICE_MS = 4000;
     const SELECTOR = '.approval-actions button, [data-steady] button';
     const seen = new WeakMap(); // button -> { x, y, w, h, text, since }

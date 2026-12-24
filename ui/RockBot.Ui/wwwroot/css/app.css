@@ -3055,7 +3055,7 @@ body.dark-mode .approval-error { color: var(--rb-danger-fg-dark); }
     right: 0;
     width: fit-content;
     margin: 0 auto;
-    bottom: 6rem;
+    bottom: 0.25rem; /* over the message box, not over a card's buttons */
     z-index: 2000;
     max-width: min(90vw, 32rem);
     padding: 0.6rem 1rem;
