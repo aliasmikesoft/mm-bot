@@ -141,7 +141,9 @@ public static class SafeMarkdownRenderer
 
         // ── Attributes ────────────────────────────────────────────────────
         s.AllowedAttributes.Add("style");
-        s.AllowedAttributes.Add("class");
+        // Fork change (aliasmikesoft/mm-bot): the page styles nothing in a reply by class, so a
+        // reply carries none.
+        s.AllowedAttributes.Remove("class");
 
         // SVG geometry / appearance attributes
         foreach (var attr in new[]
