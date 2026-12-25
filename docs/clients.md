@@ -18,6 +18,19 @@ Blazor Server, with v1's look) runs as the `ui` service at `http://127.0.0.1:529
 no sign-in unless you turn on `Auth__*`; see the [web UI plan](web-ui-plan.md) for what changed
 from v1.
 
+Set `Auth__Enabled=true`, `Auth__PublicBaseUrl` (the address your browser uses) and one or both
+providers. Each needs a `ClientId` and a `ClientSecret`:
+
+- **`Auth__Providers__Google__*`**: Google. Register `https://<host>/signin-google` as the redirect
+  address.
+- **`Auth__Providers__Oidc__*`**: your own OpenID Connect issuer, which must support the
+  authorization code flow. Also set `Authority`, its `https` address, and optionally
+  `DisplayName`, the name on the button. Register `https://<host>/signin-oidc`.
+
+Then say who may sign in, or the UI refuses to start: `Auth__AllowedEmails__0`,
+`Auth__AllowedDomains__0`, or for the `Oidc` provider `Auth__AllowedSubjects__0`, the account's id at
+the issuer (its `sub` claim). An address counts with `Oidc` only when the issuer marks it verified.
+
 It chats (with the tool calls shown), lists conversations (schedule and agent sessions
 read-only), follows the notification feed, and handles approvals, operations and questions, MCP
 servers and their sign-ins, schedules and usage. Its Files panel browses the workspace and

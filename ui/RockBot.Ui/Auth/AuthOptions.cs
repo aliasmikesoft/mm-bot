@@ -43,7 +43,7 @@ public sealed class AuthOptions : UserAllowlistOptions
     // the same two lists from its own section, and both proxies feed one UserAllowlist.
 
     /// <summary>
-    /// Configured identity providers, keyed by provider name (<c>Google</c> today). A provider is
+    /// Configured identity providers, keyed by provider name (<c>Google</c> or <c>Oidc</c>). A provider is
     /// "enabled" when it appears here with both a client ID and secret.
     /// </summary>
     public IDictionary<string, OAuthProviderOptions> Providers { get; set; }
@@ -68,18 +68,33 @@ public sealed class AuthOptions : UserAllowlistOptions
         {
             yield return
                 "Auth:Enabled is true but no identity provider is configured. Set " +
-                "Auth:Providers:Google:ClientId and Auth:Providers:Google:ClientSecret, or set " +
+                "Auth:Providers:Google:ClientId and Auth:Providers:Google:ClientSecret (or the same two under " +
+                "Auth:Providers:Oidc, with Authority), or set " +
                 "Auth:Enabled to false. Starting without a provider would serve the UI with no way in.";
         }
 
         var hasEmails = AllowedEmails.Any(e => !string.IsNullOrWhiteSpace(e));
         var hasDomains = AllowedDomains.Any(d => !string.IsNullOrWhiteSpace(d));
-        if (!hasEmails && !hasDomains)
+        // Subjects count only with the provider they belong to: beside Google alone they let nobody in.
+        var hasSubjects = configured.Contains("Oidc", StringComparer.OrdinalIgnoreCase)
+            && AllowedSubjects.Any(s => !string.IsNullOrWhiteSpace(s));
+        if (!hasEmails && !hasDomains && !hasSubjects)
         {
             yield return
-                "Auth:Enabled is true but both Auth:AllowedEmails and Auth:AllowedDomains are empty. " +
+                "Auth:Enabled is true but Auth:AllowedEmails, Auth:AllowedDomains and (for the Oidc provider) " +
+                "Auth:AllowedSubjects are all empty. " +
                 "An empty allowlist does not mean \"my users can get in\" — it means every account at " +
                 "every configured provider can get in. Refusing to start rather than come up wide open.";
+        }
+
+        // The client secret and the sign-in code go to this address, so plain http is refused.
+        if (Providers.TryGetValue("Oidc", out var oidc) && oidc is { IsConfigured: true }
+            && !(Uri.TryCreate(oidc.Authority, UriKind.Absolute, out var authority)
+                && authority.Scheme == Uri.UriSchemeHttps))
+        {
+            yield return
+                "Auth:Providers:Oidc:Authority must be the issuer's absolute https address, " +
+                "e.g. https://login.example.com.";
         }
 
         foreach (var unknown in Providers.Keys.Where(k => !AuthProviderRegistry.IsKnownProvider(k)))
@@ -99,6 +114,12 @@ public sealed class OAuthProviderOptions
 
     /// <summary>OAuth client secret issued by the provider. Belongs in a Secret, never a ConfigMap.</summary>
     public string ClientSecret { get; set; } = "";
+
+    /// <summary>The issuer's https address. <c>Oidc</c> only: its endpoints are read from there.</summary>
+    public string Authority { get; set; } = "";
+
+    /// <summary>The name on the sign-in button ("Continue with …"). Optional.</summary>
+    public string DisplayName { get; set; } = "";
 
     /// <summary>A provider only counts as configured when both halves of the credential are present.</summary>
     public bool IsConfigured =>
