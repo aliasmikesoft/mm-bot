@@ -4,7 +4,7 @@
 # The fork follows an active upstream that renames things (MiniRockBot -> RockBot,
 # MarimerLLC/rockbot#962). Jenkinsfile and Jenkinsfile.ag name upstream paths: the solution and
 # five Dockerfiles. If an upstream sync moves one, this suite fails the sync PR's CI, instead of
-# the AG build after it merges. It also pins the defaults #3 decided (DEPLOY_ENABLED off, the
+# the AG build after it merges. It also pins the defaults decided in #3 and later (deploys on, the
 # mirror build argument), checks that both pipelines still run on mikesoft-jenkins' isolated
 # templates for untrusted code (#800) and differ from them only where they must, and keeps
 # addresses out of this public repository.
@@ -165,8 +165,8 @@ assert "every image AG builds takes its base images through DOTNET_REGISTRY (#11
 assert "AG passes the read-only mirror proxy as DOTNET_REGISTRY (#1, mikesoft-jenkins#802)" \
   test "$(text_default Jenkinsfile.ag BUILD_ARGS)" = "" -a "$(param_default Jenkinsfile.ag BUILD_ARGS)" = "DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com"
 
-assert "DEPLOY_ENABLED defaults to false until mikesoft-k8s/mm-bot/apply.sh exists" \
-  test "$(param_default Jenkinsfile.ag DEPLOY_ENABLED)" = "false"
+assert "DEPLOY_ENABLED defaults to true: a clean build of main deploys (mikesoft-k8s#824)" \
+  test "$(param_default Jenkinsfile.ag DEPLOY_ENABLED)" = "true"
 
 # Each CD handoff is the line after an `if (params.DEPLOY_ENABLED) {`, and nothing tags a release.
 handoffs_unguarded() {
@@ -248,7 +248,7 @@ cd_as_template() {
   t="$(drop_block "$t" "$CD_ANCHOR_2" "$CD_CHANGE_2")" || { echo "change 2 is not exactly as declared, where declared" >&2; return 1; }
   printf '%s\n' "$t" | sed "s/name: 'SERVICE_NAME', defaultValue: 'mm-bot',/name: 'SERVICE_NAME', defaultValue: 'my-service',/"
 }
-# The fork's AG with its CUSTOMISE values put back to the template's.
+# The fork's AG with its CUSTOMISE values and the deploy switch put back to the template's.
 ag_as_template() {
   awk '/^@Library/{f=1} f' Jenkinsfile.ag | awk -v q="'" '
     index($0, "    text(name: " q "IMAGE_SPECS" q ", defaultValue: " q q q) == 1 {
@@ -258,12 +258,13 @@ ag_as_template() {
     {print}' | sed -e "s#'ci-pipelines/mm-bot/main'#'ci-pipelines/my-service/main'#" \
       -e "s#name: 'SERVICE_NAME', defaultValue: 'mm-bot',#name: 'SERVICE_NAME', defaultValue: 'my-service',#" \
       -e "s#name: 'BUILD_ARGS', defaultValue: '[^']*',#name: 'BUILD_ARGS', defaultValue: '',#" \
+      -e "s#name: 'DEPLOY_ENABLED', defaultValue: true,#name: 'DEPLOY_ENABLED', defaultValue: false,#" \
       -e "s#^    IMAGE_ALLOWLIST = '[^']*'#    IMAGE_ALLOWLIST = 'my-service'#"
 }
 assert "CI is dotnet-ci-untrusted.Jenkinsfile plus exactly the three changes its header lists" \
   test "$(ci_as_template | sha256sum | cut -d' ' -f1)" = "$TEMPLATE_CI_SHA"
 
-assert "AG is untrusted-multi-image-ag.Jenkinsfile with only its CUSTOMISE values changed" \
+assert "AG is untrusted-multi-image-ag.Jenkinsfile with only its CUSTOMISE values and the deploy switch changed" \
   test "$(ag_as_template | sha256sum | cut -d' ' -f1)" = "$TEMPLATE_AG_SHA"
 
 assert "CD is dotnet-cd.Jenkinsfile plus exactly the two changes its header lists" \
