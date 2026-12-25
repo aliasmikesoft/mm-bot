@@ -19,7 +19,7 @@
                 @if (context.User.Identity?.IsAuthenticated == true)
                 {
                 @* Naming the account is the whole point of this page. The overwhelmingly likely
-                   cause is "signed in with the wrong Google account", and a bare 403 leaves the
+                   cause is "signed in with the wrong account", and a bare 403 leaves the
                    user with no way to work out which one they used. *@
                 <p class="login-lede">
                     You are signed in as <strong>@(UserAllowlist.GetEmail(context.User) ?? "an unknown account")</strong>,

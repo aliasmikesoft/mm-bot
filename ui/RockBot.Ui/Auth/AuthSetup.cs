@@ -3,9 +3,11 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.Google;
+using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 
 namespace RockBot.Ui.Auth;
 
@@ -117,6 +119,31 @@ public static class AuthSetup
                         // default. Without this the allowlist's verification check has no claim to
                         // read and silently degrades to trusting whatever address came back.
                         google.ClaimActions.MapJsonKey("email_verified", "email_verified", ClaimValueTypes.Boolean);
+                    });
+                    break;
+
+                case AuthProviderRegistry.OidcScheme:
+                    builder.AddOpenIdConnect(AuthProviderRegistry.OidcScheme, oidc =>
+                    {
+                        oidc.Authority = credentials.Authority;
+                        oidc.ClientId = credentials.ClientId;
+                        oidc.ClientSecret = credentials.ClientSecret;
+                        // Register this address with the issuer, verbatim: https://{host}/signin-oidc
+                        oidc.CallbackPath = "/signin-oidc";
+                        oidc.ResponseType = OpenIdConnectResponseType.Code;
+                        oidc.UsePkce = true;
+                        oidc.PushedAuthorizationBehavior = PushedAuthorizationBehavior.Disable;
+                        oidc.SaveTokens = false;   // Only the identity is used.
+                        // The claims keep the issuer's names: "sub", "email", "email_verified".
+                        oidc.MapInboundClaims = false;
+                        oidc.TokenValidationParameters.AuthenticationType = AuthProviderRegistry.OidcScheme;
+                        oidc.Scope.Clear();
+                        oidc.Scope.Add("openid");
+                        oidc.Scope.Add("email");
+                        // The code exchange carries the client secret; a 307 would resend it elsewhere.
+                        oidc.BackchannelHttpHandler = new SocketsHttpHandler { AllowAutoRedirect = false };
+                        // On by default: a link on any site to /signout-oidc would sign the user out.
+                        oidc.RemoteSignOutPath = PathString.Empty;
                     });
                     break;
 

@@ -129,6 +129,8 @@ public sealed class SignInTests
         var page = await browser.GetStringAsync("/login?returnUrl=%2Fchat");
         Assert.Contains("Continue with Google", page);
         Assert.Contains("returnUrl=%2Fchat", page);
+        // A background fetch of this link is blocked at the provider's address (mm-bot#5).
+        Assert.MatchesRegex("<a [^>]*data-enhance-nav=\"false\"[^>]*href=\"/auth/challenge", page);
 
         var hostile = await browser.GetStringAsync("/login?returnUrl=https%3A%2F%2Fevil.test%2F");
         Assert.DoesNotContain("evil.test", hostile);

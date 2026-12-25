@@ -16,9 +16,8 @@ public sealed record AuthProvider(string Key, string Scheme, string DisplayName)
 /// offered as a button or accepted as a <c>?provider=</c> value.
 /// </summary>
 /// <remarks>
-/// Only Google ships today, but nothing outside <see cref="Descriptors"/> and the registration
-/// switch in <c>AuthSetup</c> knows that. Adding Microsoft or GitHub is a package reference, a
-/// descriptor entry, and one registration line.
+/// Google, and any standard OpenID Connect issuer (<c>Oidc</c>). Nothing outside
+/// <see cref="Descriptors"/> and the registration switch in <c>AuthSetup</c> knows the list.
 /// </remarks>
 public sealed class AuthProviderRegistry
 {
@@ -26,10 +25,17 @@ public sealed class AuthProviderRegistry
     private static readonly IReadOnlyList<AuthProvider> Descriptors =
     [
         new AuthProvider("Google", GoogleScheme, "Google"),
+        new AuthProvider("Oidc", OidcScheme, "single sign-on"),
     ];
 
     /// <summary>Scheme name registered by <c>AddGoogle()</c>; its callback path is <c>/signin-google</c>.</summary>
     public const string GoogleScheme = "Google";
+
+    /// <summary>
+    /// Scheme name of the OpenID Connect provider; its callback path is <c>/signin-oidc</c>. Also the
+    /// authentication type of the identities it creates, which <c>Auth:AllowedSubjects</c> checks.
+    /// </summary>
+    public const string OidcScheme = "Oidc";
 
     private readonly Dictionary<string, AuthProvider> _byKey;
 
@@ -41,7 +47,11 @@ public sealed class AuthProviderRegistry
                 options.Providers.TryGetValue(d.Key, out var p) && p is not null && p.IsConfigured)
             : [];
 
-        Enabled = enabled.ToList();
+        Enabled = enabled
+            .Select(d => options.Providers[d.Key].DisplayName is { } name && !string.IsNullOrWhiteSpace(name)
+                ? d with { DisplayName = name.Trim() }
+                : d)
+            .ToList();
         _byKey = Enabled.ToDictionary(p => p.Key, StringComparer.OrdinalIgnoreCase);
     }
 

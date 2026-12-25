@@ -19,11 +19,18 @@ public class UserAllowlistOptions
     /// <c>example.com</c>.
     /// </summary>
     public IList<string> AllowedDomains { get; set; } = new List<string>();
+
+    /// <summary>
+    /// Account ids (the <c>sub</c> claim) allowed in through the <c>Oidc</c> provider, compared exactly.
+    /// An issuer never reuses one, so this holds when an address changes or was never verified. Ignored
+    /// for every other provider, whose ids mean something else.
+    /// </summary>
+    public IList<string> AllowedSubjects { get; set; } = new List<string>();
 }
 
 /// <summary>
 /// Decides whether a signed-in identity is allowed in, by matching its email claim against the
-/// configured allowlist. Deliberately a pure class with no dependency on ASP.NET plumbing beyond
+/// configured allowlist, or its account id for the <c>Oidc</c> provider. Deliberately a pure class with no dependency on ASP.NET plumbing beyond
 /// <see cref="ClaimsPrincipal"/>, so every rule below is directly testable. Shared by the user
 /// proxies that have a sign-in of their own: the Blazor UI and the AG-UI proxy.
 /// </summary>
@@ -31,17 +38,21 @@ public sealed class UserAllowlist
 {
     private readonly HashSet<string> _emails;
     private readonly HashSet<string> _domains;
+    private readonly HashSet<string> _subjects;
 
     /// <summary>Builds an allowlist from the configured emails and domains.</summary>
-    public UserAllowlist(IEnumerable<string>? allowedEmails, IEnumerable<string>? allowedDomains)
+    public UserAllowlist(IEnumerable<string>? allowedEmails, IEnumerable<string>? allowedDomains,
+        IEnumerable<string>? allowedSubjects = null)
     {
         _emails = Normalize(allowedEmails);
         _domains = Normalize(allowedDomains, trimLeadingAt: true);
+        _subjects = (allowedSubjects ?? []).Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s.Trim()).ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>Convenience overload binding directly to a proxy's auth options.</summary>
     public UserAllowlist(UserAllowlistOptions options)
-        : this(options.AllowedEmails, options.AllowedDomains)
+        : this(options.AllowedEmails, options.AllowedDomains, options.AllowedSubjects)
     {
     }
 
@@ -49,7 +60,7 @@ public sealed class UserAllowlist
     /// True when the list has no entries at all. This is never treated as "allow everyone" —
     /// startup validation rejects the configuration before the app can serve a request.
     /// </summary>
-    public bool IsEmpty => _emails.Count == 0 && _domains.Count == 0;
+    public bool IsEmpty => _emails.Count == 0 && _domains.Count == 0 && _subjects.Count == 0;
 
     /// <summary>
     /// Evaluates a signed-in principal. Returns false for an anonymous principal, one with no email
@@ -61,7 +72,12 @@ public sealed class UserAllowlist
         if (principal?.Identity?.IsAuthenticated != true)
             return false;
 
-        if (!IsEmailVerified(principal))
+        var isOidc = principal.Identity.AuthenticationType == AuthProviderRegistry.OidcScheme;
+        if (isOidc && principal.FindFirst("sub") is { } subject && _subjects.Contains(subject.Value))
+            return true;
+
+        // Any issuer can be configured as Oidc, so its silence about an address is not trusted.
+        if (!IsEmailVerified(principal) || (isOidc && principal.FindFirst("email_verified") is null))
             return false;
 
         return IsAllowed(GetEmail(principal));

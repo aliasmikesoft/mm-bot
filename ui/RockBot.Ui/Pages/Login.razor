@@ -29,12 +29,16 @@
             <p class="login-lede">Sign in to continue.</p>
 
             @* Plain links, so the page works with JavaScript disabled. login.js only reorders them
-               and labels the last-used one — it never redirects on its own. *@
+               and labels the last-used one — it never redirects on its own.
+               data-enhance-nav="false": Blazor would otherwise fetch the link in the background, and
+               the redirect to the provider is then a cross-site request that a content policy's
+               connect-src (or CORS) refuses, leaving the visitor on this page. *@
             <div class="login-providers" data-login-providers>
                 @foreach (var provider in Providers.Enabled)
                 {
                     <a class="login-btn"
                        data-provider="@provider.Key"
+                       data-enhance-nav="false"
                        href="@ChallengeUrl(provider.Key)">
                         Continue with @provider.DisplayName
                     </a>
