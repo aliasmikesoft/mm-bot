@@ -93,7 +93,7 @@ internal sealed class McpOAuth(IOptionsMonitor<BridgeOptions> options, ILogger<M
             ClientId = Blank(oauth.ClientId),
             ClientSecret = Blank(oauth.ClientSecret),
             ClientMetadataDocumentUri = Blank(oauth.ClientMetadataUrl) is { } cimd ? new Uri(cimd) : null,
-            DynamicClientRegistration = new DynamicClientRegistrationOptions { ClientName = "rockbot" },
+            DynamicClientRegistration = new DynamicClientRegistrationOptions { ClientName = "mikesoft bot" },
             TokenCache = signIn is null ? Tokens.CacheFor(settings) : signIn.TokenCache = Tokens.FreshCacheFor(settings),
             AuthorizationCallbackHandler = signIn is null
                 ? (_, _) =>

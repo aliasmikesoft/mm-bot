@@ -150,7 +150,7 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
             _ => 3,
         };
         var message = request.Message.Trim();
-        var sent = await TrySendAsync(Settings.Topic, string.IsNullOrWhiteSpace(request.Title) ? "rockbot" : request.Title.Trim(),
+        var sent = await TrySendAsync(Settings.Topic, string.IsNullOrWhiteSpace(request.Title) ? "mikesoft bot" : request.Title.Trim(),
             Cut(message, MaxBytes - 200), priority, [], ct);
         if (sent)
         {

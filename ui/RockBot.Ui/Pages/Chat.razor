@@ -15,7 +15,7 @@
 
 @* The markup and classes follow v1's so its app.css applies; the state behind it is v2's threads. *@
 
-<PageTitle>RockBot</PageTitle>
+<PageTitle>mikesoft bot</PageTitle>
 
 <div class="chat-container d-flex flex-column">
     <header class="chat-header" inert="@(_infoOpen ? "true" : null)">
@@ -23,7 +23,7 @@
             <img class="brand-mark" src="@Assets["images/rockbot-mark-64.png"]"
                  srcset="@Assets["images/rockbot-mark-64.png"] 1x, @Assets["images/rockbot-mark-128.png"] 2x"
                  width="30" height="30" alt="" />
-            <span class="chat-title-text">RockBot</span>
+            <span class="chat-title-text">mikesoft bot</span>
         </h1>
         <div class="status-row @(_renaming ? "renaming" : null)">
             @if (_renaming)
@@ -1143,7 +1143,7 @@
         }
         catch (Exception ex) when (IsHostFailure(ex))
         {
-            _error = $"Can't reach RockBot's Host: {ex.Message}";
+            _error = $"Can't reach mikesoft bot's Host: {ex.Message}";
             // The page still needs a conversation to show — its cached transcript, the composer and
             // the save flow all key off it: the remembered thread, else a new conversation's id,
             // never "". The list's arrival confirms the choice against it (above).
@@ -1734,7 +1734,7 @@
         }
         catch (Exception ex) when (IsHostFailure(ex) || ex is IOException)
         {
-            items.Add(Note(ItemKind.Error, $"Lost the connection to RockBot's Host: {ex.Message}"));
+            items.Add(Note(ItemKind.Error, $"Lost the connection to mikesoft bot's Host: {ex.Message}"));
         }
         finally
         {
@@ -1825,7 +1825,7 @@
         catch (Exception ex) when (IsHostFailure(ex) || ex is IOException)
         {
             _items ??= [];
-            _items.Add(Note(ItemKind.Error, $"Can't reach RockBot's Host: {ex.Message}"));
+            _items.Add(Note(ItemKind.Error, $"Can't reach mikesoft bot's Host: {ex.Message}"));
         }
         finally
         {

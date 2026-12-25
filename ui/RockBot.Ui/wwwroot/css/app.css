@@ -108,12 +108,12 @@ body.rb-snapshot .chat-snapshot {
     white-space: nowrap;
 }
 
-/* The app mark is the real artwork on its own night-navy tile: rounded, never redrawn. */
+/* The app mark is the round mm-bot badge (#24), so its ring is round too. */
 .brand-mark {
     width: 30px;
     height: 30px;
     flex-shrink: 0;
-    border-radius: 7px;
+    border-radius: 50%;
     box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
 }
 
