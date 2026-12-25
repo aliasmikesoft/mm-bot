@@ -129,7 +129,7 @@ internal sealed class InboundA2A(
             await updater.SubmitAsync(null, requestCt);
         if (!_pending.TryAdd(session, pending))
         {
-            await updater.RejectAsync(Say(context, "rockbot is still working on another task in this conversation; wait for it, or start a new one."), null, requestCt);
+            await updater.RejectAsync(Say(context, "mikesoft bot is still working on another task in this conversation; wait for it, or start a new one."), null, requestCt);
             return;
         }
         _taskCallers[context.TaskId] = caller;
@@ -142,7 +142,7 @@ internal sealed class InboundA2A(
             if (string.IsNullOrWhiteSpace(options.CurrentValue.HostUrl)
                 || !await events.SendAsync(session, RequestEventKind, RequestText(caller, context), $"A2A request from {caller}", cts.Token))
             {
-                await updater.FailAsync(Say(context, "rockbot can't take requests right now."), null, cts.Token);
+                await updater.FailAsync(Say(context, "mikesoft bot can't take requests right now."), null, cts.Token);
                 return;
             }
             logger.LogInformation("A2A request from {Caller} on task {Task} went to session {Session}", caller, context.TaskId, session);

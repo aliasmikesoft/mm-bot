@@ -2340,10 +2340,17 @@ body.dark-mode .login-badge {
     /* A phone-width header keeps the mark, the connection word and the buttons. Idle activity
        slots step aside (only live ones show), except RockBot's, which keeps the activity panel
        reachable; the title text goes, and Sign out becomes an icon. */
-    .chat-title-text,
     .activity-icon:not(.active):not(.agent),
     .chat-header .label-wide {
         display: none;
+    }
+
+    /* Hidden from sight only: it is the page's heading, and the mark beside it has no text (#24). */
+    .chat-title-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        clip-path: inset(50%);
     }
 
     .activity-panel { max-height: 50vh; }

@@ -37,7 +37,7 @@ public sealed partial class BrandingTests
 
     /// <summary>
     /// Every other text: the name in the page sources outside comments, where it is not part of a
-    /// namespace (RockBot.Ui) or an identifier.
+    /// namespace (RockBot.Ui), a file name or an event name.
     /// </summary>
     [TestMethod]
     public void NoPage_SaysTheOldName()
@@ -57,8 +57,23 @@ public sealed partial class BrandingTests
     [DataRow("src/RockBot.Host/SignInEndpoints.cs", "<title>mikesoft bot sign-in</title>")]
     [DataRow("src/RockBot.Bridge/Push/PushService.cs", "(request.Title) ? \"mikesoft bot\" :")]
     [DataRow("src/RockBot.Bridge/Mcp/McpOAuth.cs", "ClientName = \"mikesoft bot\"")]
+    [DataRow("src/RockBot.Bridge/Mcp/McpOAuth.cs", "on the computer that runs mikesoft bot,")]
     public void TheOtherParts_UseTheName(string file, string expected) =>
         StringAssert.Contains(File.ReadAllText(Path.Combine(Root(), file)), expected);
+
+    /// <summary>The names kept from upstream on purpose: changing either signs everyone out.</summary>
+    [TestMethod]
+    [DataRow("ui/RockBot.Ui/Auth/AuthSetup.cs", "cookie.Cookie.Name = \"rockbot.auth\";")]
+    [DataRow("ui/RockBot.Ui/Services/DataProtectionSetup.cs", "ApplicationName = \"rockbot-blazor\";")]
+    public void TheSession_KeepsItsNames(string file, string expected) =>
+        StringAssert.Contains(File.ReadAllText(Path.Combine(Root(), file)), expected);
+
+    [TestMethod]
+    [DataRow("Login.razor")]
+    [DataRow("AccessDenied.razor")]
+    [DataRow("Chat.razor")]
+    public void ThePages_UseThatLogo(string page) =>
+        StringAssert.Contains(File.ReadAllText(Path.Combine(Root(), "ui", "RockBot.Ui", "Pages", page)), "@Assets[\"images/rockbot-mark-");
 
     private static WebApplicationFactory<Program> App() => new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
     {
@@ -74,9 +89,9 @@ public sealed partial class BrandingTests
         return root!.FullName;
     }
 
-    [GeneratedRegex(@"@\*.*?\*@|<!--.*?-->|/\*.*?\*/|(?<!:)//[^\n]*", RegexOptions.Singleline)]
+    [GeneratedRegex(@"@\*.*?\*@|<!--.*?-->|(?<!\S)/\*.*?\*/|(?<!\S)//[^\n]*", RegexOptions.Singleline)]
     private static partial Regex Comments();
 
-    [GeneratedRegex(@"\bRockBot\b(?!\.\w)[^\n]*|>RB<")]
+    [GeneratedRegex(@"\brock ?bot\b(?![-./]?\w)[^\n]*|>\s*RB\s*<", RegexOptions.IgnoreCase)]
     private static partial Regex OldName();
 }

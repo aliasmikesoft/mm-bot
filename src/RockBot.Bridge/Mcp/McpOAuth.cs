@@ -40,7 +40,7 @@ internal sealed class McpOAuth(IOptionsMonitor<BridgeOptions> options, ILogger<M
 
     public static string SignInRequiredMessage(string name) =>
         $"MCP server '{name}' needs the user to sign in before its tools can be used. Ask the user to run " +
-        $"`rockbot signin {name}` on the computer that runs rockbot, then try again. Retrying before that fails the same way.";
+        $"`rockbot signin {name}` on the computer that runs mikesoft bot, then try again. Retrying before that fails the same way.";
 
     public bool IsRequired(string name) => _required.ContainsKey(name);
 

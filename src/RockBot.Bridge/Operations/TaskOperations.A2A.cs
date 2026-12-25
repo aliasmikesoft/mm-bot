@@ -194,7 +194,7 @@ internal sealed partial class TaskOperations
                 if (task.Status.State == TaskState.AuthRequired)
                 {
                     await TryCancelA2AAsync(op.Server, op.Remote);
-                    await EndAsync(running, OperationStatus.Failed, "asked for authorization, which rockbot can't give it");
+                    await EndAsync(running, OperationStatus.Failed, "asked for authorization, which mikesoft bot can't give it");
                     return;
                 }
                 await ResumeAsync();
