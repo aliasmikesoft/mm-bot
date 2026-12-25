@@ -22,7 +22,7 @@
                    cause is "signed in with the wrong account", and a bare 403 leaves the
                    user with no way to work out which one they used. *@
                 <p class="login-lede">
-                    You are signed in as <strong>@(UserAllowlist.GetEmail(context.User) ?? "an unknown account")</strong>,
+                    You are signed in as <strong>@(UserAllowlist.Describe(context.User) ?? "an unknown account")</strong>,
                     which is not on this instance's allowlist.
                 </p>
                 <p class="login-note">

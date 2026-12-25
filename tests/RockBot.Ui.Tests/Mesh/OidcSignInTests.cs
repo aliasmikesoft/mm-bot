@@ -3,7 +3,6 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -11,6 +10,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Http;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 using RockBot.Ui.Auth;
@@ -119,8 +119,13 @@ public sealed class OidcSignInTests : IDisposable
     [TestMethod]
     [DataRow(true, true)]
     [DataRow(false, false)]
+    [DataRow("true", true)]
     [DataRow(null, false, DisplayName = "an issuer that does not say")]
-    public async Task AnAllowedAddress_MustBeVerified(bool? verified, bool allowed)
+    [DataRow("", false)]
+    [DataRow("no", false)]
+    [DataRow(0, false)]
+    [DataRow("json-null", false, DisplayName = "null")]
+    public async Task AnAllowedAddress_MustBeVerified(object? verified, bool allowed)
     {
         await using var app = App(new Dictionary<string, string>(OidcOn)
         {
@@ -128,7 +133,7 @@ public sealed class OidcSignInTests : IDisposable
         });
         var claims = new Dictionary<string, object> { ["sub"] = "other", ["email"] = "owner@example.test" };
         if (verified is not null)
-            claims["email_verified"] = verified;
+            claims["email_verified"] = verified is "json-null" ? JsonDocument.Parse("null").RootElement : verified;
         using var response = await SignInAndReadAFile(app, claims);
 
         Assert.AreEqual(allowed ? HttpStatusCode.OK : HttpStatusCode.Redirect, response.StatusCode);
@@ -142,6 +147,39 @@ public sealed class OidcSignInTests : IDisposable
 
         Assert.IsTrue(allowlist.IsAllowed(From("Oidc")));
         Assert.IsFalse(allowlist.IsAllowed(From("Google")));
+    }
+
+    /// <summary>Settings whose loss no sign-in would show: read back as the app configured them.</summary>
+    [TestMethod]
+    public void TheProvider_KeepsItsProtections()
+    {
+        using var app = new WebApplicationFactory<Program>().WithWebHostBuilder(web =>
+        {
+            web.UseSetting("Host:Url", "http://host.test/");
+            web.UseSetting("Host:AccessToken", "host-token");
+            foreach (var (key, value) in OidcOn)
+                web.UseSetting(key, value);
+        });
+        var oidc = app.Services.GetRequiredService<IOptionsMonitor<OpenIdConnectOptions>>().Get(AuthProviderRegistry.OidcScheme);
+
+        Assert.IsFalse(oidc.RemoteSignOutPath.HasValue, "another site could sign the user out");
+        Assert.IsFalse(((SocketsHttpHandler)oidc.BackchannelHttpHandler!).AllowAutoRedirect, "the secret could follow a redirect");
+        Assert.IsTrue(oidc.TokenValidationParameters.ValidateIssuer);
+        Assert.IsTrue(oidc.TokenValidationParameters.ValidateAudience);
+        Assert.IsTrue(oidc.RequireHttpsMetadata);
+        Assert.IsFalse(oidc.SaveTokens);
+        CollectionAssert.AreEquivalent(new[] { "openid", "email" }, oidc.Scope.ToArray());
+    }
+
+    [TestMethod]
+    [DataRow("a@example.test", "a@example.test")]
+    [DataRow(null, "account " + Subject)]
+    public void ADeniedAccount_IsNamedByItsAddressOrItsId(string? email, string expected)
+    {
+        var identity = new ClaimsIdentity([new Claim("sub", Subject)], "Oidc");
+        if (email is not null)
+            identity.AddClaim(new Claim("email", email));
+        Assert.AreEqual(expected, UserAllowlist.Describe(new ClaimsPrincipal(identity)));
     }
 
     [TestMethod]

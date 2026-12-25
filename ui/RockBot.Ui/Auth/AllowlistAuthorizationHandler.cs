@@ -47,8 +47,9 @@ public sealed class AllowlistAuthorizationHandler : AuthorizationHandler<Allowli
             // most common cause, and an operator adding someone to the allowlist needs to see the
             // address the provider actually sent.
             _logger.LogWarning(
-                "Denied sign-in for {Email} — not on the allowlist.",
-                UserAllowlist.GetEmail(context.User) ?? "(no email claim)");
+                "Denied sign-in for {Account} (id {Subject}) — not on the allowlist.",
+                UserAllowlist.GetEmail(context.User) ?? "(no email claim)",
+                context.User.FindFirst("sub")?.Value ?? "(none)");
         }
 
         return Task.CompletedTask;

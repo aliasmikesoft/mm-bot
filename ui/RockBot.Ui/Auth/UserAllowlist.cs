@@ -76,8 +76,11 @@ public sealed class UserAllowlist
         if (isOidc && principal.FindFirst("sub") is { } subject && _subjects.Contains(subject.Value))
             return true;
 
-        // Any issuer can be configured as Oidc, so its silence about an address is not trusted.
-        if (!IsEmailVerified(principal) || (isOidc && principal.FindFirst("email_verified") is null))
+        // Any issuer can be configured as Oidc, so only a clear "true" from it counts.
+        var isVerified = isOidc
+            ? bool.TryParse(principal.FindFirst("email_verified")?.Value, out var said) && said
+            : IsEmailVerified(principal);
+        if (!isVerified)
             return false;
 
         return IsAllowed(GetEmail(principal));
@@ -111,6 +114,10 @@ public sealed class UserAllowlist
     public static string? GetEmail(ClaimsPrincipal? principal) =>
         principal?.FindFirst(ClaimTypes.Email)?.Value
         ?? principal?.FindFirst("email")?.Value;
+
+    /// <summary>The account as a person or an operator can recognise it: its address, else its id.</summary>
+    public static string? Describe(ClaimsPrincipal? principal) =>
+        GetEmail(principal) ?? (principal?.FindFirst("sub") is { } subject ? $"account {subject.Value}" : null);
 
     /// <summary>
     /// True unless the provider explicitly says the address is unverified. Absent means "the
