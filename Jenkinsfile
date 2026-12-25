@@ -1,6 +1,6 @@
 // CI for mm-bot, the mesh's fork of MarimerLLC/rockbot (aliasmikesoft/mm-bot#3).
 //
-// From mikesoft-jenkins ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile at 2b35ef4 (#795,
+// From mikesoft-jenkins ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile at 574576a (#795,
 // #800): upstream's code is not trusted (owner decision 2026-12-18, #5), so CI runs on the
 // isolated ci-dotnet-untrusted pod, checks the repo out without the job's credential, and posts
 // the PR summary from a separate ci-shell pod. The template's header (kept below) has the detail.
@@ -95,7 +95,7 @@
 //     `mikesoft-pipeline` global library registered via JCasC (issue #8).
 
 // Pin a released library tag — never @main (reproducible builds).
-@Library('mikesoft-pipeline@lib-v1.24.0') _
+@Library('mikesoft-pipeline@lib-v1.25.0') _
 
 pipeline {
   // CI runs on an ephemeral kubernetes-plugin pod (issue #96/#101). The
@@ -186,6 +186,9 @@ pipeline {
               // mm-bot: read by MSBuild as a property in Restore, Build and Unit Tests (header, 2).
               env.CustomAfterMicrosoftCommonTargets = "${env.WORKSPACE}/ci/mesh-test-reporting.targets"
             }
+            // The commit this build tests. AG builds exactly this one (#558). Read
+            // before any of the repo's own code runs.
+            script { env.CI_COMMIT = sh(returnStdout: true, script: 'git rev-parse HEAD').trim() }
           }
         }
 

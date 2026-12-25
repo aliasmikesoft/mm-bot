@@ -1,5 +1,5 @@
 // AG for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
-// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at 2b35ef4 (#795, #800).
+// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at 574576a (#795, #800).
 //
 // Upstream's code is not trusted (owner decision 2026-12-18, #5): a Dockerfile RUN step is
 // arbitrary code, so the images are built in a credential-free pod and pushed from a separate
@@ -23,11 +23,8 @@
 // a new one from upstream is decided on the sync PR.
 //
 // BUILD_ARGS: DOTNET_REGISTRY is the read-only pull proxy in front of the mesh mirror
-// (mikesoft-k8s#901/#903), the value mikesoft-jenkins#802 specifies. This AG cannot pull through
-// it until #802 lands (policy 07 egress and Kaniko's --insecure-registry for that host), and the
-// Dockerfiles read the argument only once #1 merges. A changed parameter default applies from the
-// build AFTER the one that declares it: run the first AG build by hand once the job has
-// registered its parameters, and check the Kaniko log shows the proxy.
+// (mikesoft-k8s#901/#903, mikesoft-jenkins#802); the Dockerfiles read it (#1). A changed parameter
+// default applies from the build AFTER the one that declares it.
 //
 // DEPLOY_ENABLED defaults to true, where the template (and its description below) has false:
 // mikesoft-k8s/mm-bot/apply.sh exists (mikesoft-k8s#824), so a build whose scan finds no fixable
@@ -60,13 +57,18 @@
 //   1. 'Build' on ag-untrusted-build: jnlp + kaniko. No credential is mounted
 //      or bound there: the repo (public) is checked out WITHOUT the job's
 //      GitHub credential, and the pod has no ServiceAccount token. Public 443
-//      only. Kaniko builds every image --no-push into one OCI layout, outside
-//      the build context, and records each digest. It pulls base images
-//      anonymously, so the base registry (a BUILD_ARGS value) must be one this
-//      pod can reach without a credential. For mm-bot that is the read-only
-//      pull proxy to the mesh mirror, mikesoft-k8s#901; until it exists, only
-//      a public registry works. No --cache: the layer cache is a registry repo
-//      every service shares.
+//      and the read-only mirror proxy only. Kaniko builds every image
+//      --no-push into one OCI layout, outside the build context, and records
+//      each digest. It pulls base images anonymously, so the base registry (a
+//      BUILD_ARGS value) must be one this pod can reach without a credential:
+//      a public registry, or the mesh mirror through the read-only pull proxy
+//      (mikesoft-k8s#901, #802). For the mirror, a service's BUILD_ARGS has
+//        DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com
+//      (mm-bot's does). The proxy is plain HTTP inside the cluster, so Kaniko
+//      gets --insecure-registry for that one host, never --insecure-pull. It
+//      answers GET/HEAD on mirror/ manifests and blobs only; the registry
+//      itself (registry.k8s.mikesoft.io) stays unreachable from this pod.
+//      No --cache: the layer cache is a registry repo every service shares.
 //   2. The layout and digests leave the pod as a stash. The pod is deleted
 //      when the stage ends (podRetention: never).
 //   3. 'Publish' on ag-untrusted-publish: the registry credential, and NO
@@ -97,7 +99,7 @@
 //
 // Threat model and what remains: dev-docs/security/untrusted-ci.md.
 
-@Library('mikesoft-pipeline@lib-v1.24.0') _
+@Library('mikesoft-pipeline@lib-v1.25.0') _
 
 // #208: Groovy-CPS doesn't support the spread-dot operator inside script{}.
 @NonCPS
@@ -136,7 +138,7 @@ mm-bot-web=servers/RockBot.Web/Dockerfile
 mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
          description: 'One <image-name>=<dockerfile-path>[@<context-dir>] per line; all images share this build\'s unique tag. Names must be in IMAGE_ALLOWLIST.')
     text(name: 'BUILD_ARGS', defaultValue: 'DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com',
-         description: 'Optional. One KEY=VALUE per line, passed as --build-arg to every image\'s Kaniko run; empty = no build args')
+         description: 'Optional. One KEY=VALUE per line, passed as --build-arg to every image\'s Kaniko run; empty = no build args. Mesh mirror: DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com')
     string(name: 'GIT_SHA', defaultValue: '',
            description: 'Commit to package (full or short SHA); empty = HEAD of checkout')
     string(name: 'BRANCH_NAME', defaultValue: 'main',
@@ -173,8 +175,17 @@ mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
               }
               checkout([$class: 'GitSCM', branches: scm.branches,
                         extensions: scm.extensions, userRemoteConfigs: remotes])
-              if (params.GIT_SHA?.trim()) {
-                sh "git checkout --detach ${params.GIT_SHA}"
+              // Free text from whoever starts the build, so it is checked before a
+              // shell sees it: hex only, nothing a shell or git could act on (#841).
+              def gitSha = params.GIT_SHA?.trim()
+              if (gitSha) {
+                if (!(gitSha ==~ '[0-9a-fA-F]{7,40}')) {
+                  error 'GIT_SHA must be a commit SHA: 7 to 40 hex characters.'
+                }
+                sh "git checkout --detach ${gitSha}"
+              } else {
+                // The commit the triggering CI build tested, not main's HEAD (#558).
+                checkoutTestedCommit()
               }
               env.SHORT_SHA  = sh(script: 'git rev-parse --short=8 HEAD', returnStdout: true).trim()
               env.BUILD_DATE = sh(script: 'date +%Y-%m-%d', returnStdout: true).trim()
@@ -182,6 +193,11 @@ mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
               env.IMAGE_TAG = "${env.SAFE_BRANCH}-${env.BUILD_DATE}.${env.BUILD_NUMBER}"
               currentBuild.description = "packaging ${params.SERVICE_NAME} set @ ${env.IMAGE_TAG} (${env.SHORT_SHA})"
               env.IMAGE_SPECS_RAW = params.IMAGE_SPECS
+              // Kaniko fetches a URL given as a Dockerfile, and would run it next to the
+              // registry credential. Only files of the checked-out commit are built (#841).
+              if (env.IMAGE_SPECS_RAW.contains('://')) {
+                error 'IMAGE_SPECS must name files in the repo, not a URL.'
+              }
               env.BUILD_ARGS_RAW = params.BUILD_ARGS ?: ''
               // Outside the workspace, so it is never inside a build context
               // (an upstream `COPY . .` would otherwise carry earlier images).
@@ -221,17 +237,36 @@ BUILD_ARGS_EOF
                     *@*) dockerfile="${rest%%@*}"; context="${rest#*@}" ;;
                     *)   dockerfile="$rest"; context="." ;;
                   esac
+                  # Each image starts clean (#865). kaniko keeps what COPY --from
+                  # copies in /kaniko/<stage>, and leaves the image it just built
+                  # on this container's file system: without BOTH the rm and
+                  # --cleanup, an image also holds the earlier images' files.
+                  rm -rf /kaniko/[0-9]*
                   echo "building $name from $dockerfile (context $context), no push"
                   # One layout for the whole set, so shared base layers are
                   # stashed once; each image is found again by its digest.
+                  # --insecure-registry: plain HTTP to the read-only mirror
+                  # proxy only (#802). Measured with this image: it already
+                  # pulled from this *.local host over HTTP without the flag
+                  # (a non-.local host needed it): go-containerregistry
+                  # v0.19.2, which this kaniko pins, sends *.local to HTTP.
+                  # Upstream dropped that (go-containerregistry#2281,
+                  # .localhost only), so at the next kaniko bump this flag is
+                  # what keeps the pull working: do not remove it as a no-op.
+                  # It must name this host and no other.
                   /kaniko/executor --context "dir://$PWD/$context" --dockerfile "$dockerfile" \
+                    --cleanup \
                     --no-push --oci-layout-path "$OCI_OUT/oci" \
                     --digest-file "$OCI_OUT/digests/$name" \
                     --cache=false \
+                    --insecure-registry=registry-mirror-proxy.registry.svc.cluster.local:5000 \
                     --snapshot-mode=redo --use-new-run \
                     --image-fs-extract-retry=3 "$@"
                   echo "built $name: $(cat "$OCI_OUT/digests/$name")"
                 done
+                # --cleanup also deletes the image's working directory, and a later
+                # exec into this container fails without it (#214's failure).
+                mkdir -p /workspace
                 # Kaniko writes layers 0600 as root; jnlp (uid 1000) stashes them.
                 chmod -R a+rX "$OCI_OUT"
               '''
@@ -356,9 +391,9 @@ BUILD_ARGS_EOF
               build job: "cd-pipelines/${params.SERVICE_NAME}",
                     parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)],
                     wait: false
-              echo "UNSTABLE handoff (#179): HIGH CVE(s) flagged — deploying ${env.IMAGE_TAG} anyway per the gate-6 policy; the 7-day exception clock is running (dev-docs/security/image-scanning.md). Triggered cd-pipelines/${params.SERVICE_NAME}."
+              echo "UNSTABLE handoff (#179): CVE(s) flagged (HIGH, or CRITICAL with no fix) — deploying ${env.IMAGE_TAG} anyway per the gate-6 policy; the 7-day exception clock is running (dev-docs/security/image-scanning.md). Triggered cd-pipelines/${params.SERVICE_NAME}."
             } else {
-              echo "DEPLOY_ENABLED is off: ${env.IMAGE_TAG} is pushed (HIGH CVEs flagged), and not handed to CD."
+              echo "DEPLOY_ENABLED is off: ${env.IMAGE_TAG} is pushed (CVEs flagged), and not handed to CD."
             }
           }
         }

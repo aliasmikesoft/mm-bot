@@ -1,5 +1,5 @@
 // CD for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
-// cd-pipelines/templates/dotnet-cd.Jenkinsfile at 2b35ef4.
+// cd-pipelines/templates/dotnet-cd.Jenkinsfile at 574576a.
 //
 // AG (Jenkinsfile.ag) builds the five images (mm-bot-host, mm-bot-bridge, mm-bot-sandbox,
 // mm-bot-web, mm-bot-ui) under ONE tag and hands that tag here; mikesoft-k8s/mm-bot/apply.sh deploys the set
@@ -58,7 +58,7 @@
 // promotion step to withhold), and counts consecutive failed runs, so seven reds
 // in a row read differently from one. Best-effort by design: a notification never
 // fails or masks the build (see cdFailureAlert.groovy, ntfyNotify.groovy).
-@Library('mikesoft-pipeline@lib-v1.24.0') _
+@Library('mikesoft-pipeline@lib-v1.25.0') _
 
 pipeline {
   // cd pod template: jnlp + tools (kubectl/helm/git; also openssl/curl for
@@ -85,12 +85,15 @@ pipeline {
            description: 'Repo name = mikesoft-k8s manifest dir = target namespace')
     string(name: 'IMAGE_TAG', defaultValue: '',
            description: 'Unique image tag to deploy (passed by AG: <branch>-<YYYY-MM-DD>.<build>)')
-    string(name: 'K8S_MANIFEST_REPO', defaultValue: 'https://github.com/aliasmikesoft/mikesoft-k8s.git',
-           description: 'Repo holding the per-service manifests + apply.sh')
-    string(name: 'K8S_MANIFEST_REF', defaultValue: 'main',
-           description: 'Branch/ref of the manifests repo to deploy from')
-    string(name: 'INTEGRATION_TEST_JOB', defaultValue: '',
-           description: 'Optional job run against the namespace after deploy; empty skips it')
+  }
+
+  // Constants, not parameters (#741, #667). Anyone with Job/Build can set a
+  // parameter, and these decide whose apply.sh runs with CD's cluster identity and
+  // which job starts as SYSTEM. Changing one takes a reviewed commit. The manifests
+  // repo and branch are literals in 'Checkout manifests' for the same reason.
+  environment {
+    // CUSTOMISE: a job to run against the namespace after deploy; '' skips the stage.
+    INTEGRATION_TEST_JOB = ''
   }
 
   stages {
@@ -117,6 +120,15 @@ pipeline {
               if (!params.IMAGE_TAG?.trim()) {
                 error 'IMAGE_TAG is required — CD is normally triggered by AG, which passes it.'
               }
+              // Free text from whoever starts the build (#741). A Job/Build user cannot
+              // rename a job, so its name says which service this job may deploy.
+              if (params.SERVICE_NAME != env.JOB_BASE_NAME) {
+                error "SERVICE_NAME must be this job's own service, '${env.JOB_BASE_NAME}'."
+              }
+              // IMAGE_TAG reaches apply.sh's sed: no slash, space or metacharacter.
+              if (!(params.IMAGE_TAG.trim() ==~ '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}')) {
+                error 'IMAGE_TAG is not a valid image tag.'
+              }
               // #181 (the #151 bug class, CD edition): on a job's FIRST build,
               // params are NOT exposed as shell env vars — resolve the tag into
               // env here (Groovy params are reliable) so the Deploy sh never
@@ -137,8 +149,8 @@ pipeline {
             // an HTTPS clone). No submodules needed for a service's apply.sh.
             // (#205: named after the repo it clones, not the generic "k8s".)
             dir('mikesoft-k8s') {
-              git url: params.K8S_MANIFEST_REPO,
-                  branch: params.K8S_MANIFEST_REF,
+              git url: 'https://github.com/aliasmikesoft/mikesoft-k8s.git',
+                  branch: 'main',
                   credentialsId: 'github-pat-userpass'
             }
           }
@@ -179,13 +191,13 @@ pipeline {
     // job ends, and mikesoft-auth's suite runs for ~27 minutes. The downstream
     // job's own timeouts bound it.
     stage('Integration Tests') {
-      when { expression { params.INTEGRATION_TEST_JOB?.trim() } }
+      when { expression { env.INTEGRATION_TEST_JOB?.trim() } }
       steps {
         // Run the integration suite against the just-deployed namespace; a
         // failure fails THIS build (propagate: true).
         script {
           env.CD_STAGE = 'Integration Tests'
-          def result = build job: params.INTEGRATION_TEST_JOB,
+          def result = build job: env.INTEGRATION_TEST_JOB,
                              parameters: [
                                string(name: 'SERVICE_NAME',     value: params.SERVICE_NAME),
                                string(name: 'TARGET_NAMESPACE',  value: params.SERVICE_NAME),

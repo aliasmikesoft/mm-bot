@@ -180,10 +180,10 @@ assert "no release tagging: the untrusted template has none (it would need a Git
 assert "AG is triggered by mm-bot's CI main build" \
   grep -q "upstream(upstreamProjects: 'ci-pipelines/mm-bot/main'" Jenkinsfile.ag
 
-# --- the isolated templates (mikesoft-jenkins#800, 2b35ef4) -------------------------------------
+# --- the isolated templates (mikesoft-jenkins#800, 574576a) -------------------------------------
 # Upstream's code is not trusted (#5): both pipelines run on mikesoft-jenkins' untrusted
-# templates. The hashes are of each template from its @Library line to the end, at 2b35ef4:
-#   git -C mikesoft-jenkins show 2b35ef4:ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile \
+# templates. The hashes are of each template from its @Library line to the end, at 574576a:
+#   git -C mikesoft-jenkins show 574576a:ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile \
 #     | awk '/^@Library/{f=1} f' | sha256sum
 # and the same for ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile and
 # cd-pipelines/templates/dotnet-cd.Jenkinsfile. To adopt a newer template, copy its code again and
@@ -192,9 +192,9 @@ assert "AG is triggered by mm-bot's CI main build" \
 # These checks catch drift, not attack: a branch that rewrites a Jenkinsfile can rewrite these
 # hashes in the same push. Reviewers of any PR touching a Jenkinsfile or ci/ recompute the hashes
 # from mikesoft-jenkins themselves rather than trust the values here.
-TEMPLATE_CI_SHA=c3a102e7c07b63a96acd1019f7de52cae3a990e6737009ef0a28a0ca8c943d81
-TEMPLATE_AG_SHA=92b5b08696a54edf3d2079c46d750a6213ddb73d2eae0ae000305e8142cfd024
-TEMPLATE_CD_SHA=c9569db4aa5853114d3804f52f2e2d02f5065a84d527221fe3a5c1f01487ad8f
+TEMPLATE_CI_SHA=75f38a90ecb1259e6a61016dbca6179a1b55ea27abbaea9d5f2eefb555ababc6
+TEMPLATE_AG_SHA=1d119d7d1b35ab767102049a86ab1696d34c15f01b60270636e0a784b6ddd65c
+TEMPLATE_CD_SHA=49c26f8c6affa4c50f8256ae3f468c368cc8d0c575b0ba47a5f37daa1db5ae65
 
 # Removes the literal block $3 from the text $1 at its declared position, right after the literal
 # anchor $2: "$anchor$block" must occur exactly once, and the block nowhere else. Prints the result
