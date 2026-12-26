@@ -202,7 +202,7 @@ public sealed class ChatPageTests
         var html = await response.Content.ReadAsStringAsync();
 
         Assert.AreEqual(HttpStatusCode.OK, response.StatusCode, html);
-        StringAssert.Contains(html, "Can&#x27;t reach RockBot&#x27;s Host");
+        StringAssert.Contains(html, "Can&#x27;t reach mikesoft bot&#x27;s Host");
     }
 
     [TestMethod]

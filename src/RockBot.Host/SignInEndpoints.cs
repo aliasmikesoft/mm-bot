@@ -61,7 +61,7 @@ public static class SignInEndpoints
             }
             var text = HtmlEncoder.Default.Encode(message);
             return Results.Content(
-                $"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>rockbot sign-in</title></head>" +
+                $"<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>mikesoft bot sign-in</title></head>" +
                 $"<body style=\"font-family:sans-serif;margin:3em\"><p>{text}</p></body></html>",
                 "text/html");
         });

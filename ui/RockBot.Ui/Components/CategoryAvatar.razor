@@ -1,13 +1,13 @@
 @* Ported from MarimerLLC/rockbot src/RockBot.UserProxy.Blazor/Components/CategoryAvatar.razor at ff6c5cc. *@
 @* The circular mark to the left of an agent-side bubble, so every actor in the conversation reads
-   as one shape. "agent" is RockBot itself (orange ring, "RB"); subagent / a2a / scheduled / saved
+   as one shape. "agent" is the bot itself (orange ring, "mb"); subagent / a2a / scheduled / saved
    carry their category colour and glyph. No kind draws an empty slot of the same width, which
    keeps interim lines and error notices aligned with the bubbles around them. *@
 
 @switch (Kind)
 {
     case "agent":
-        <span class="agent-avatar" aria-hidden="true">RB</span>
+        <span class="agent-avatar" aria-hidden="true">mb</span>
         break;
     case "subagent" or "a2a" or "scheduled" or "saved" or "wisp":
         <span class="cat-avatar @Kind" aria-hidden="true"><RbIcon Name="@Glyph(Kind)" Size="14" /></span>
