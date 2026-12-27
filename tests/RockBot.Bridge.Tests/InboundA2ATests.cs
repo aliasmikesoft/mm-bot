@@ -184,7 +184,7 @@ public sealed class InboundA2ATests
 
         using var plain = new HttpClient();
         var card = await plain.GetFromJsonAsync<System.Text.Json.JsonElement>(_url + "/.well-known/agent-card.json");
-        Assert.AreEqual("rockbot", card.GetProperty("name").GetString());
+        Assert.AreEqual("mikesoft-bot", card.GetProperty("name").GetString());
         plain.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", HostToken);
         Assert.AreEqual(HttpStatusCode.NotFound, (await plain.GetAsync(_url + "/health")).StatusCode);
         plain.DefaultRequestHeaders.Add("X-Api-Key", PeerKey);

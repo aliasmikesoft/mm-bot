@@ -226,7 +226,7 @@ internal sealed class McpSignInFlow(
         catch (TimeoutException)
         {
             return new McpSignInOutcome(signIn.ServerName, false,
-                $"Still connecting to '{signIn.ServerName}'. Check with `rockbot signin` in a minute.");
+                $"Still connecting to '{signIn.ServerName}'. Look at mikesoft bot's chat page in a minute.");
         }
     }
 

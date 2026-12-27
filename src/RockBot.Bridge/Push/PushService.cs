@@ -58,7 +58,7 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
         try
         {
             var text = $"{server}/{tool} ({effect}) waits for your approval{(session is null ? "" : $", from session {session}")}.";
-            var commands = $"\nDecide in the web UI, or: rockbot approve {id}  ·  rockbot reject {id}";
+            var commands = $"\nDecide in the web UI (approval {id}).";
             if (Settings.IncludeArguments)
                 text += "\n" + Cut(JsonSerializer.Serialize(shownArguments), MaxBytes - 600);
             await TrySendAsync(ApprovalTopic, $"Approve {server}/{tool}?", text + commands, 4, ["lock"], ct);
@@ -76,7 +76,7 @@ internal sealed class PushService(IHttpClientFactory clients, IOptionsMonitor<Br
         try
         {
             var text = $"{asker} asks{(session is null ? "" : $" (session {session})")}:\n{Cut(message, MaxBytes - 1200)}" +
-                (url is null ? "" : $"\n{url}") + $"\nrockbot answer {id}";
+                (url is null ? "" : $"\n{url}") + $"\nAnswer in the web UI (question {id}).";
             await TrySendAsync(ApprovalTopic, $"Question from {asker}", text, 4, ["question"], ct);
         }
         catch (Exception ex)
