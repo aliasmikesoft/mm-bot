@@ -364,7 +364,7 @@ internal sealed class McpGateway(
             $"Tell the user: they approve or reject it in the web UI (in this chat or its Approvals panel). " +
             "Don't call it again. " +
             (string.IsNullOrWhiteSpace(request.Session)
-                ? "Its outcome stays with the approval (the web UI's Approvals panel)."
+                ? "Its outcome is kept with the approval and doesn't come to a chat."
                 : "When the user decides, the outcome comes to this session as an event."));
     }
 
