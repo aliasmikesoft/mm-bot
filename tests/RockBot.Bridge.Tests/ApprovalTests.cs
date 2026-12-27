@@ -127,7 +127,8 @@ public sealed class ApprovalTests
 
         var waiting = await CallAsync("send_note", new { text = "hi" });
         var id = IdOf(waiting);
-        StringAssert.Contains(Text(waiting), $"rockbot approve {id}");
+        StringAssert.Contains(Text(waiting), $"waits for the user's approval as {id}");
+        StringAssert.Contains(Text(waiting), "approve or reject it in the web UI");
         StringAssert.Contains(Text(waiting), "comes to this session as an event");
         Assert.AreEqual(0, _server.State.Sends);
 

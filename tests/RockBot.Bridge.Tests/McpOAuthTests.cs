@@ -146,7 +146,7 @@ public sealed class McpOAuthTests
         UseOAuth();
         StartBridge();
 
-        await Until(async () => (await SearchViewAsync()).Error?.Contains("rockbot signin notes") == true, "search says how to sign in");
+        await Until(async () => (await SearchViewAsync()).Error?.Contains("sign in to 'notes' with the Sign in button") == true, "search says how to sign in");
         var response = await CallAsync();
 
         Assert.AreEqual("sign-in-required", response.Error);
@@ -283,10 +283,10 @@ public sealed class McpOAuthTests
         UseOAuth(clientId: null);
         StartBridge();
         // Until the first connect attempt, the server is only "unavailable".
-        await Until(async () => (await SearchViewAsync()).Error?.Contains("rockbot signin notes") == true, "search says how to sign in");
+        await Until(async () => (await SearchViewAsync()).Error?.Contains("sign in to 'notes' with the Sign in button") == true, "search says how to sign in");
         Assert.AreEqual("sign-in-required", (await CallAsync()).Error);
         RestartBridge();
-        await Until(async () => (await SearchViewAsync()).Error?.Contains("rockbot signin notes") == true, "search says how to sign in");
+        await Until(async () => (await SearchViewAsync()).Error?.Contains("sign in to 'notes' with the Sign in button") == true, "search says how to sign in");
         Assert.AreEqual("sign-in-required", (await CallAsync()).Error);
         Assert.AreEqual(0, _auth.Registrations);
 
