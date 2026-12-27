@@ -51,13 +51,38 @@ public sealed partial class BrandingTests
         Assert.IsEmpty(found, string.Join("\n", found));
     }
 
+    /// <summary>
+    /// The same for what the services say (#27): a hint to the user or the model, an error, or a name
+    /// sent to another service. The mesh does not ship upstream's command-line tool, so no message
+    /// names one of its commands. Telemetry keeps upstream's names, so its dashboards still fit.
+    /// </summary>
+    [TestMethod]
+    public void NoMessage_SaysTheOldName()
+    {
+        string[] parts = ["src/RockBot.Bridge", "src/RockBot.Host", "src/RockBot.Kernel", "servers/RockBot.Web", "ui/RockBot.Ui"];
+        string[] kept = ["\"invoke_agent rockbot\"", "\"gen_ai.agent.name\", \"rockbot\"", "serviceNamespace: \"rockbot\"", "\"RockBot.*\"", @"rockbot\\.attachments"];
+        var files = parts.SelectMany(part => Directory.GetFiles(Path.Combine(Root(), part), "*.cs", SearchOption.AllDirectories))
+            .Where(file => !file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)).ToList();
+        Assert.IsGreaterThan(100, files.Count);
+
+        var found = files.SelectMany(file => Comments().Replace(File.ReadAllText(file), "").Split('\n')
+            .Where(line => OldName().IsMatch(kept.Aggregate(line, (text, keep) => text.Replace(keep, "", StringComparison.Ordinal))))
+            .Select(line => $"{Path.GetFileName(file)}: {line.Trim()}")).ToList();
+
+        Assert.IsEmpty(found, string.Join("\n", found));
+    }
+
     /// <summary>What the agent calls itself, and the names a push or a consent page shows.</summary>
     [TestMethod]
     [DataRow("src/RockBot.Kernel/Prompts/base.md", "You are mikesoft bot,")]
     [DataRow("src/RockBot.Host/SignInEndpoints.cs", "<title>mikesoft bot sign-in</title>")]
     [DataRow("src/RockBot.Bridge/Push/PushService.cs", "(request.Title) ? \"mikesoft bot\" :")]
     [DataRow("src/RockBot.Bridge/Mcp/McpOAuth.cs", "ClientName = \"mikesoft bot\"")]
-    [DataRow("src/RockBot.Bridge/Mcp/McpOAuth.cs", "on the computer that runs mikesoft bot,")]
+    [DataRow("src/RockBot.Bridge/Mcp/McpOAuth.cs", "with the Sign in button on mikesoft bot's chat page,")]
+    [DataRow("src/RockBot.Bridge/Mcp/McpConnector.cs", "new Implementation { Name = \"mikesoft-bot\",")]
+    [DataRow("src/RockBot.Bridge/BridgeOptions.cs", "public string Name { get; set; } = \"mikesoft-bot\";")]
+    [DataRow("servers/RockBot.Web/Program.cs", "UserAgent.ParseAdd(\"mikesoft-bot-web/1.0\")")]
+    [DataRow("ui/RockBot.Ui/Services/HostClient.cs", "the address of mikesoft bot's Host")]
     public void TheOtherParts_UseTheName(string file, string expected) =>
         StringAssert.Contains(File.ReadAllText(Path.Combine(Root(), file)), expected);
 

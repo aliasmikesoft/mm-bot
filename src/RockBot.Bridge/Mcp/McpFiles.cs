@@ -21,10 +21,10 @@ internal sealed class McpFiles(IHttpClientFactory httpFactory, IOptionsMonitor<B
     public string Note(McpFileSettings files, string tool) =>
         Workspace() is null ? ""
         : files.Uploads.TryGetValue(tool, out var param)
-            ? $" [rockbot: an item in '{param}' may be {{\"path\": \"<workspace path>\"}} instead, with an optional name; " +
+            ? $" [mikesoft bot: an item in '{param}' may be {{\"path\": \"<workspace path>\"}} instead, with an optional name; " +
               "the bridge sends that workspace file when the call runs.]"
         : files.Downloads.ContainsKey(tool)
-            ? " [rockbot: the bridge saves the file in the workspace under inbox/ and returns its path as savedTo, " +
+            ? " [mikesoft bot: the bridge saves the file in the workspace under inbox/ and returns its path as savedTo, " +
               "whatever its size, up to the server's limit; it sets the download mode itself.]"
         : "";
 

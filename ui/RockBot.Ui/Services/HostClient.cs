@@ -167,7 +167,7 @@ public sealed class HostClient(HttpClient http, IHttpClientFactory streamFactory
     public static void Validate(HostConnectionOptions options)
     {
         if (string.IsNullOrWhiteSpace(options.Url) || !Uri.TryCreate(options.Url, UriKind.Absolute, out _))
-            throw new InvalidOperationException("Host:Url is not set to an absolute URL: the address of RockBot's Host, such as http://host:8080.");
+            throw new InvalidOperationException("Host:Url is not set to an absolute URL: the address of mikesoft bot's Host, such as http://host:8080.");
         if (string.IsNullOrWhiteSpace(options.AccessToken))
             throw new InvalidOperationException("Host:AccessToken is not set. Set it with dotnet user-secrets or an environment variable.");
     }

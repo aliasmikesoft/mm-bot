@@ -39,8 +39,8 @@ internal sealed class McpOAuth(IOptionsMonitor<BridgeOptions> options, ILogger<M
         new McpOAuthTokenStore(Path.Combine(Path.GetFullPath(options.CurrentValue.DataDirectory), "oauth"), logger));
 
     public static string SignInRequiredMessage(string name) =>
-        $"MCP server '{name}' needs the user to sign in before its tools can be used. Ask the user to run " +
-        $"`rockbot signin {name}` on the computer that runs mikesoft bot, then try again. Retrying before that fails the same way.";
+        $"MCP server '{name}' needs the user to sign in before its tools can be used. Ask the user to sign in to " +
+        $"'{name}' with the Sign in button on mikesoft bot's chat page, then try again. Retrying before that fails the same way.";
 
     public bool IsRequired(string name) => _required.ContainsKey(name);
 

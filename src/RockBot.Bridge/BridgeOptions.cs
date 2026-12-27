@@ -383,7 +383,7 @@ public sealed class InboundSettings
     /// <summary>The endpoint URL the card names, as callers reach it (behind a proxy, say). Default: localhost and the port.</summary>
     public string? PublicUrl { get; set; }
 
-    public string Name { get; set; } = "rockbot";
+    public string Name { get; set; } = "mikesoft-bot";
 
     public string Description { get; set; } =
         "A personal assistant agent. Ask in plain language; it may ask you for details, and anything consequential waits for its user's approval.";

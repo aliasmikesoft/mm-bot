@@ -194,7 +194,7 @@ public sealed class PushTests
         await Until(() => _ntfy.Received.Count == 1, "the approval is pushed");
         var sent = _ntfy.Received.Single();
         Assert.AreEqual(("approvals", "Approve notes/send_note?", 4), (sent.Topic, sent.Title, sent.Priority));
-        StringAssert.Contains(sent.Message, $"rockbot approve {id}");
+        StringAssert.Contains(sent.Message, $"Decide in the web UI (approval {id}).");
         Assert.DoesNotContain("private words", sent.Message);
     }
 

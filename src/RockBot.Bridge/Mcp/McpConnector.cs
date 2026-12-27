@@ -318,7 +318,7 @@ internal sealed class McpConnector(
     // say it can take them (lessons 29, 37).
     private McpClientOptions ClientOptions(string name, McpServerSettings settings) => new()
     {
-        ClientInfo = new Implementation { Name = "rockbot", Version = typeof(McpConnector).Assembly.GetName().Version?.ToString() ?? "0" },
+        ClientInfo = new Implementation { Name = "mikesoft-bot", Version = typeof(McpConnector).Assembly.GetName().Version?.ToString() ?? "0" },
         Capabilities = settings.AsksUser ? new ClientCapabilities { Elicitation = new ElicitationCapability { Form = new(), Url = new() } } : null,
         Handlers = new McpClientHandlers
         {

@@ -40,7 +40,7 @@ builder.Services.AddHttpClient(PageFetcher.HttpClientName, client =>
 }).ConfigurePrimaryHttpMessageHandler(Guarded);
 builder.Services.AddHttpClient(PageFetcher.GitHubClientName, client =>
 {
-    client.DefaultRequestHeaders.UserAgent.ParseAdd("rockbot-web/1.0");
+    client.DefaultRequestHeaders.UserAgent.ParseAdd("mikesoft-bot-web/1.0");
     client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
     client.Timeout = TimeSpan.FromSeconds(Math.Max(1, options.FetchTimeoutSeconds));
 }).ConfigurePrimaryHttpMessageHandler(Guarded);
@@ -48,7 +48,7 @@ builder.Services.AddHttpClient(PageFetcher.GitHubClientName, client =>
 builder.Services
     .AddMcpServer(o =>
     {
-        o.ServerInfo = new Implementation { Name = "rockbot-web", Title = "Web search and fetch", Version = "1.0.0" };
+        o.ServerInfo = new Implementation { Name = "mikesoft-bot-web", Title = "Web search and fetch", Version = "1.0.0" };
         o.ServerInstructions =
             "Search the public web with web_search, then read pages with web_fetch, which returns the whole page " +
             "as Markdown (or a file, for PDFs and images). Look at a workspace HTML page with render_html, which " +

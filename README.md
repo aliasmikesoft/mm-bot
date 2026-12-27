@@ -1,3 +1,6 @@
+> **This is the mikesoft fork of [MarimerLLC/rockbot](https://github.com/MarimerLLC/rockbot).** It runs as
+> "mikesoft bot". The text below is upstream's, kept as it is so that merges from upstream stay small.
+
 # RockBot
 
 An autonomous, cloud-native personal agent.
