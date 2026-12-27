@@ -292,6 +292,9 @@ public sealed class QuestionTests
         var id = await QuestionAsync("Which year of newts?");
 
         StringAssert.Contains((await EventAsync(TaskOperations.EventKind, started.Operation!)).Text, "survey of newts: cancel");
+        // Fork change (aliasmikesoft/mm-bot#8): the bridge records the lapse only after the server has
+        // answered the cancel, which is what the event above reports, so one read can come too early.
+        await Until(async () => (await GetAsync(id)).Status == "timed-out", "the question to time out");
         Assert.AreEqual("timed-out", (await GetAsync(id)).Status);
     }
 
