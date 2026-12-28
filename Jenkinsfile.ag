@@ -1,5 +1,5 @@
 // AG for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
-// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at 574576a (#795, #800).
+// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at c3ee150 (#795, #800, #896).
 //
 // Upstream's code is not trusted (owner decision 2026-12-18, #5): a Dockerfile RUN step is
 // arbitrary code, so the images are built in a credential-free pod and pushed from a separate
@@ -7,8 +7,9 @@
 // where; dev-docs/security/untrusted-ci.md in mikesoft-jenkins has the threat model.
 //
 // Everything from @Library on is the template's code; only the values the template marks
-// CUSTOMISE differ: the upstream trigger, SERVICE_NAME, IMAGE_SPECS, BUILD_ARGS and
-// IMAGE_ALLOWLIST. ci/tests/pipelines.tests.sh checks that against a hash of the template's code.
+// CUSTOMISE differ: the upstream trigger, SERVICE_NAME, IMAGE_SPECS_RAW, BUILD_ARGS_RAW,
+// DEPLOY_ENABLED and IMAGE_ALLOWLIST. ci/tests/pipelines.tests.sh checks that against a hash of the
+// template's code.
 //
 // The five images, one tag (the Host, bridge, sandbox and UI share tokens and a protocol, so the set
 // deploys together), context = repo root:
@@ -22,16 +23,15 @@
 // (upstream's scenario fixtures). ci/tests/pipelines.tests.sh fails CI on any other Dockerfile, so
 // a new one from upstream is decided on the sync PR.
 //
-// BUILD_ARGS: DOTNET_REGISTRY is the read-only pull proxy in front of the mesh mirror
-// (mikesoft-k8s#901/#903, mikesoft-jenkins#802); the Dockerfiles read it (#1). A changed parameter
-// default applies from the build AFTER the one that declares it.
+// BUILD_ARGS_RAW: DOTNET_REGISTRY is the read-only pull proxy in front of the mesh mirror
+// (mikesoft-k8s#901/#903, mikesoft-jenkins#802); the Dockerfiles read it (#1).
 //
-// DEPLOY_ENABLED defaults to true, where the template (and its description below) has false:
+// DEPLOY_ENABLED is 'true', where the template (and its comment below) has 'false':
 // mikesoft-k8s/mm-bot/apply.sh exists (mikesoft-k8s#824), so a build whose scan finds no fixable
 // CRITICAL deploys; HIGH findings are reported and deploy (#179). What an upstream sync brings
-// deploys too, once its pull request is reviewed and merged. To stop deploys, set it back to false;
-// a changed default applies from the build AFTER the one that declares it. No release tagging (the
-// template has none: it would need a GitHub token after the build).
+// deploys too, once its pull request is reviewed and merged. To stop deploys, set it back to
+// 'false' in a commit: it is a constant, not a parameter (mikesoft-jenkins#896). No release tagging
+// (the template has none: it would need a GitHub token after the build).
 //
 // TRIVY GATE (decision, #3): the five images gate as ONE set, as the template does. A fixable
 // CRITICAL in any of them fails the build before the handoff, so nothing deploys for that commit
@@ -49,7 +49,7 @@
 // (#795). First consumer: aliasmikesoft/mm-bot, a public fork whose upstream
 // syncs bring upstream's Dockerfiles (owner decision 2026-12-18, mm-bot#5).
 //
-// SAME CONTRACT as multi-image-ag.Jenkinsfile: IMAGE_SPECS, BUILD_ARGS, one
+// SAME CONTRACT as multi-image-ag.Jenkinsfile: IMAGE_SPECS_RAW, BUILD_ARGS_RAW, one
 // shared tag <branch>-<YYYY-MM-DD>.<build>, every image scanned, the set gates
 // together. What differs is WHERE each step runs, because a Dockerfile RUN
 // step is arbitrary code:
@@ -60,9 +60,9 @@
 //      and the read-only mirror proxy only. Kaniko builds every image
 //      --no-push into one OCI layout, outside the build context, and records
 //      each digest. It pulls base images anonymously, so the base registry (a
-//      BUILD_ARGS value) must be one this pod can reach without a credential:
+//      BUILD_ARGS_RAW value) must be one this pod can reach without a credential:
 //      a public registry, or the mesh mirror through the read-only pull proxy
-//      (mikesoft-k8s#901, #802). For the mirror, a service's BUILD_ARGS has
+//      (mikesoft-k8s#901, #802). For the mirror, a service's BUILD_ARGS_RAW has
 //        DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com
 //      (mm-bot's does). The proxy is plain HTTP inside the cluster, so Kaniko
 //      gets --insecure-registry for that one host, never --insecure-pull. It
@@ -95,7 +95,7 @@
 //     if a consumer needs them; both run on pushed images, not on the repo.
 //
 // DEPLOY_ENABLED defaults to false: nothing an upstream sync brings reaches
-// CD until someone turns it on for the job.
+// CD until a reviewed commit turns it on for the job.
 //
 // Threat model and what remains: dev-docs/security/untrusted-ci.md.
 
@@ -131,27 +131,29 @@ pipeline {
   parameters {
     string(name: 'SERVICE_NAME', defaultValue: 'mm-bot',
            description: 'Repo name = CD job path = mikesoft-k8s dir = namespace')
-    text(name: 'IMAGE_SPECS', defaultValue: '''mm-bot-host=src/RockBot.Host/Dockerfile
-mm-bot-bridge=src/RockBot.Bridge/Dockerfile
-mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile
-mm-bot-web=servers/RockBot.Web/Dockerfile
-mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
-         description: 'One <image-name>=<dockerfile-path>[@<context-dir>] per line; all images share this build\'s unique tag. Names must be in IMAGE_ALLOWLIST.')
-    text(name: 'BUILD_ARGS', defaultValue: 'DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com',
-         description: 'Optional. One KEY=VALUE per line, passed as --build-arg to every image\'s Kaniko run; empty = no build args. Mesh mirror: DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com')
     string(name: 'GIT_SHA', defaultValue: '',
            description: 'Commit to package (full or short SHA); empty = HEAD of checkout')
     string(name: 'BRANCH_NAME', defaultValue: 'main',
            description: 'Branch being packaged; slugified into the shared image tag')
-    booleanParam(name: 'DEPLOY_ENABLED', defaultValue: true,
-                 description: 'Hand the tag to cd-pipelines/<SERVICE_NAME> after a clean scan. Off by default for code from outside the mesh.')
   }
 
   environment {
     REGISTRY = 'registry.k8s.mikesoft.io'
+    // Constants, not parameters (#896): they decide what is built, from which base registry,
+    // and under which names it is pushed. More than one line: use '''...'''.
+    // CUSTOMISE: one <image-name>=<dockerfile-path>[@<context-dir>] per line.
+    IMAGE_SPECS_RAW = '''mm-bot-host=src/RockBot.Host/Dockerfile
+mm-bot-bridge=src/RockBot.Bridge/Dockerfile
+mm-bot-sandbox=src/RockBot.Sandbox/Dockerfile
+mm-bot-web=servers/RockBot.Web/Dockerfile
+mm-bot-ui=ui/RockBot.Ui/Dockerfile'''
+    // Optional: one KEY=VALUE per line, passed as --build-arg to every image's Kaniko run.
+    BUILD_ARGS_RAW = 'DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com'
+    // 'true' hands the tag to cd-pipelines/<SERVICE_NAME> after a clean scan. Off by default
+    // for code from outside the mesh.
+    DEPLOY_ENABLED = 'true'
     // CUSTOMISE: the only repositories this job may push to, space-separated.
-    // Not a parameter, so a rebuild with other parameters cannot widen it: the
-    // registry credential can push everywhere, IMAGE_SPECS is a parameter.
+    // The registry credential can push everywhere.
     IMAGE_ALLOWLIST = 'mm-bot-host mm-bot-bridge mm-bot-sandbox mm-bot-web mm-bot-ui'
   }
 
@@ -165,6 +167,11 @@ mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
         stage('Checkout') {
           steps {
             script {
+              // Free text from whoever starts the build, and it names the CD job this one starts
+              // as SYSTEM (#896). Nobody can rename a job by starting it, so the job's name decides.
+              if (params.SERVICE_NAME != env.JOB_BASE_NAME) {
+                error "SERVICE_NAME must be this job's own service, '${env.JOB_BASE_NAME}'."
+              }
               // The public repo, WITHOUT the job's credential (#795, Pepe B1):
               // `checkout scm` would send the job's GitHub token (mesh-wide)
               // to this pod's agent. Same remotes, refspecs, branches and
@@ -192,13 +199,6 @@ mm-bot-ui=ui/RockBot.Ui/Dockerfile''',
               env.SAFE_BRANCH = params.BRANCH_NAME.replaceAll(/[^A-Za-z0-9_.-]/, '-')
               env.IMAGE_TAG = "${env.SAFE_BRANCH}-${env.BUILD_DATE}.${env.BUILD_NUMBER}"
               currentBuild.description = "packaging ${params.SERVICE_NAME} set @ ${env.IMAGE_TAG} (${env.SHORT_SHA})"
-              env.IMAGE_SPECS_RAW = params.IMAGE_SPECS
-              // Kaniko fetches a URL given as a Dockerfile, and would run it next to the
-              // registry credential. Only files of the checked-out commit are built (#841).
-              if (env.IMAGE_SPECS_RAW.contains('://')) {
-                error 'IMAGE_SPECS must name files in the repo, not a URL.'
-              }
-              env.BUILD_ARGS_RAW = params.BUILD_ARGS ?: ''
               // Outside the workspace, so it is never inside a build context
               // (an upstream `COPY . .` would otherwise carry earlier images).
               env.OCI_OUT = "${env.WORKSPACE_TMP ?: (env.WORKSPACE + '@tmp')}/oci-out"
@@ -357,7 +357,7 @@ BUILD_ARGS_EOF
               '''
               withEnv(['TRIVY_CONFIG=/dev/null']) {
                 script {
-                  def specs = parseImageSpecs(params.IMAGE_SPECS)
+                  def specs = parseImageSpecs(env.IMAGE_SPECS_RAW)
                   for (spec in specs) {
                     def name = spec.split('=', 2)[0].trim()
                     container('trivy') {
@@ -375,7 +375,7 @@ BUILD_ARGS_EOF
         // Handoff policy (#179) as in multi-image-ag, behind DEPLOY_ENABLED.
         success {
           script {
-            if (params.DEPLOY_ENABLED) {
+            if (env.DEPLOY_ENABLED == 'true') {
               build job: "cd-pipelines/${params.SERVICE_NAME}",
                     parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)],
                     wait: false
@@ -387,7 +387,7 @@ BUILD_ARGS_EOF
         }
         unstable {
           script {
-            if (params.DEPLOY_ENABLED) {
+            if (env.DEPLOY_ENABLED == 'true') {
               build job: "cd-pipelines/${params.SERVICE_NAME}",
                     parameters: [string(name: 'IMAGE_TAG', value: env.IMAGE_TAG)],
                     wait: false

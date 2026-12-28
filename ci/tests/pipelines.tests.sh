@@ -47,6 +47,17 @@ text_default() { # text_default <file> <param-name>
 }
 
 # A string or boolean parameter's default, as written.
+constant() { # constant <file> <name>: a '...' or '''...''' value in the environment block
+  awk -v name="$2" -v q="'" '
+    index($0, "    " name " = " q) == 1 {
+      sub(/^[^=]*= /, ""); three = index($0, q q q) == 1
+      if (!three) { gsub(q, ""); print; exit }
+      $0 = substr($0, 4); inside = 1
+    }
+    inside { n = index($0, q q q); if (n) $0 = substr($0, 1, n - 1); print; if (n) exit }
+  ' "$1"
+}
+
 param_default() { # param_default <file> <param-name>
   grep -A1 "name: '$2'" "$1" | grep -o "defaultValue: [^,]*" | head -1 | sed -e "s/defaultValue: //" -e "s/^'//" -e "s/'$//"
 }
@@ -109,7 +120,7 @@ assert "the solution has MSTest projects for the targets file to reach (the chec
   bash -c "grep -o 'Path=\"[^\"]*Tests\.csproj\"' '$SOLUTION' | grep -q ."
 
 # --- Jenkinsfile.ag -----------------------------------------------------------------------------
-SPECS="$(text_default Jenkinsfile.ag IMAGE_SPECS)"
+SPECS="$(constant Jenkinsfile.ag IMAGE_SPECS_RAW)"
 NAMES="$(printf '%s\n' "$SPECS" | sed 's/=.*//' | sort | tr '\n' ' ')"
 assert "AG builds exactly the five images (got: $NAMES)" \
   test "$NAMES" = "mm-bot-bridge mm-bot-host mm-bot-sandbox mm-bot-ui mm-bot-web "
@@ -163,14 +174,19 @@ assert "every image AG builds takes its base images through DOTNET_REGISTRY (#11
   test -z "$UNMIRRORED"
 
 assert "AG passes the read-only mirror proxy as DOTNET_REGISTRY (#1, mikesoft-jenkins#802)" \
-  test "$(text_default Jenkinsfile.ag BUILD_ARGS)" = "" -a "$(param_default Jenkinsfile.ag BUILD_ARGS)" = "DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com"
+  test "$(constant Jenkinsfile.ag BUILD_ARGS_RAW)" = "DOTNET_REGISTRY=registry-mirror-proxy.registry.svc.cluster.local:5000/mirror/mcr.microsoft.com"
 
-assert "DEPLOY_ENABLED defaults to true: a clean build of main deploys (mikesoft-k8s#824)" \
-  test "$(param_default Jenkinsfile.ag DEPLOY_ENABLED)" = "true"
+assert "DEPLOY_ENABLED is true: a clean build of main deploys (mikesoft-k8s#824)" \
+  test "$(constant Jenkinsfile.ag DEPLOY_ENABLED)" = "true"
 
-# Each CD handoff is the line after an `if (params.DEPLOY_ENABLED) {`, and nothing tags a release.
+# Whoever may start a build does not choose what it builds, from where, or whether it deploys
+# (mikesoft-jenkins#896). BRANCH_NAME only names the tag, and GIT_SHA only a commit.
+assert "AG's only parameters are SERVICE_NAME, GIT_SHA and BRANCH_NAME" \
+  test "$(grep -oE "^    [a-zA-Z]+\(name: '[A-Z_]+'" Jenkinsfile.ag | sed "s/.*'\(.*\)'/\1/" | sort | tr '\n' ' ')" = "BRANCH_NAME GIT_SHA SERVICE_NAME "
+
+# Each CD handoff is the line after an `if (env.DEPLOY_ENABLED == 'true') {`, and nothing tags a release.
 handoffs_unguarded() {
-  awk '/if \(params\.DEPLOY_ENABLED\) \{/{g=NR} /build job: "cd-pipelines/{n++; if (g != NR - 1) bad++} END{exit !(n == 2 && bad == 0)}' Jenkinsfile.ag
+  awk -v q="'" 'index($0, "if (env.DEPLOY_ENABLED == " q "true" q ") {"){g=NR} /build job: "cd-pipelines/{n++; if (g != NR - 1) bad++} END{exit !(n == 2 && bad == 0)}' Jenkinsfile.ag
 }
 assert "both CD handoffs (success, unstable) are directly behind DEPLOY_ENABLED" handoffs_unguarded
 
@@ -180,9 +196,10 @@ assert "no release tagging: the untrusted template has none (it would need a Git
 assert "AG is triggered by mm-bot's CI main build" \
   grep -q "upstream(upstreamProjects: 'ci-pipelines/mm-bot/main'" Jenkinsfile.ag
 
-# --- the isolated templates (mikesoft-jenkins#800, 574576a) -------------------------------------
+# --- the isolated templates (mikesoft-jenkins#800) -------------------------------------
 # Upstream's code is not trusted (#5): both pipelines run on mikesoft-jenkins' untrusted
-# templates. The hashes are of each template from its @Library line to the end, at 574576a:
+# templates. The hashes are of each template from its @Library line to the end, at 574576a (AG's at
+# c3ee150):
 #   git -C mikesoft-jenkins show 574576a:ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile \
 #     | awk '/^@Library/{f=1} f' | sha256sum
 # and the same for ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile and
@@ -193,7 +210,7 @@ assert "AG is triggered by mm-bot's CI main build" \
 # hashes in the same push. Reviewers of any PR touching a Jenkinsfile or ci/ recompute the hashes
 # from mikesoft-jenkins themselves rather than trust the values here.
 TEMPLATE_CI_SHA=75f38a90ecb1259e6a61016dbca6179a1b55ea27abbaea9d5f2eefb555ababc6
-TEMPLATE_AG_SHA=1d119d7d1b35ab767102049a86ab1696d34c15f01b60270636e0a784b6ddd65c
+TEMPLATE_AG_SHA=d64470178d24a38ce563f835f4500513a397c760543751e92dc5643b4dc02e2f
 TEMPLATE_CD_SHA=49c26f8c6affa4c50f8256ae3f468c368cc8d0c575b0ba47a5f37daa1db5ae65
 
 # Removes the literal block $3 from the text $1 at its declared position, right after the literal
@@ -251,14 +268,12 @@ cd_as_template() {
 # The fork's AG with its CUSTOMISE values and the deploy switch put back to the template's.
 ag_as_template() {
   awk '/^@Library/{f=1} f' Jenkinsfile.ag | awk -v q="'" '
-    index($0, "    text(name: " q "IMAGE_SPECS" q ", defaultValue: " q q q) == 1 {
-      inside = 1; print "    text(name: " q "IMAGE_SPECS" q ", defaultValue: " q "my-service=Dockerfile" q ","; next
-    }
-    inside { if (substr($0, length($0) - 3) == q q q ",") inside = 0; next }
+    index($0, "    IMAGE_SPECS_RAW = " q q q) == 1 { inside = 1; print "    IMAGE_SPECS_RAW = " q "my-service=Dockerfile" q }
+    inside { if (substr($0, length($0) - 2) == q q q) inside = 0; next }
     {print}' | sed -e "s#'ci-pipelines/mm-bot/main'#'ci-pipelines/my-service/main'#" \
       -e "s#name: 'SERVICE_NAME', defaultValue: 'mm-bot',#name: 'SERVICE_NAME', defaultValue: 'my-service',#" \
-      -e "s#name: 'BUILD_ARGS', defaultValue: '[^']*',#name: 'BUILD_ARGS', defaultValue: '',#" \
-      -e "s#name: 'DEPLOY_ENABLED', defaultValue: true,#name: 'DEPLOY_ENABLED', defaultValue: false,#" \
+      -e "s#^    BUILD_ARGS_RAW = '[^']*'#    BUILD_ARGS_RAW = ''#" \
+      -e "s#^    DEPLOY_ENABLED = 'true'#    DEPLOY_ENABLED = 'false'#" \
       -e "s#^    IMAGE_ALLOWLIST = '[^']*'#    IMAGE_ALLOWLIST = 'my-service'#"
 }
 assert "CI is dotnet-ci-untrusted.Jenkinsfile plus exactly the three changes its header lists" \
