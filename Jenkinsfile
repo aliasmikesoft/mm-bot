@@ -1,9 +1,8 @@
 // CI for mm-bot, the mesh's fork of MarimerLLC/rockbot (aliasmikesoft/mm-bot#3).
 //
-// From mikesoft-jenkins ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile at 574576a (#795,
+// From mikesoft-jenkins ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile at ce3e35d (#795,
 // #800): upstream's code is not trusted (owner decision 2026-12-18, #5), so CI runs on the
-// isolated ci-dotnet-untrusted pod, checks the repo out without the job's credential, and posts
-// the PR summary from a separate ci-shell pod. The template's header (kept below) has the detail.
+// isolated ci-dotnet-untrusted pod and checks the repo out without the job's credential. The template's header (kept below) has the detail.
 //
 // What differs from the template, and why (ci/tests/pipelines.tests.sh checks the rest):
 //
@@ -47,7 +46,7 @@
 // built on push, before anyone in the mesh has reviewed them (owner decision
 // 2026-12-18, mm-bot#5).
 //
-// This is dotnet-ci.Jenkinsfile with exactly three differences, and
+// This is dotnet-ci.Jenkinsfile with exactly two differences, and
 // tests/test-untrusted-ci.sh fails if any other line drifts between the two:
 //
 //   1. The CI stage runs on the `ci-dotnet-untrusted` pod template: no
@@ -56,12 +55,7 @@
 //      never the registry's node, no ServiceAccount token, the dotnet container non-root
 //      with no capabilities, and network egress to the controller and public
 //      443 only (deploy/network-policy/07-untrusted-agents.yaml).
-//   2. postPrSummary() does not run in that pod. It binds the `github-pat`
-//      token, and in the CI pod it would run after the repo's tests have had
-//      the chance to leave a process behind in a workspace it shares. It runs
-//      afterwards in a fresh `ci-shell` pod that has never seen the repo's
-//      code, and only on PR builds.
-//   3. The repo is checked out WITHOUT the job's credential (no implicit
+//   2. The repo is checked out WITHOUT the job's credential (no implicit
 //      checkout, and an explicit GitSCM checkout of `scm`'s remotes minus
 //      credentialsId). `checkout scm` would hand that token, which reads every
 //      onboarded repo and writes commit statuses mesh-wide, to the pod's agent
@@ -91,11 +85,11 @@
 //   - Test projects must reference the NuGet packages `XunitXml.TestLogger`
 //     (for --logger xunit) and `coverlet.collector` (default in the xunit
 //     project template) — verified in the issue #2 dry run.
-//   - Controller plugin: xunit (in the CI variant image, issue #3) and the
+//   - Controller plugin: xunit (in docker/plugins.txt) and the
 //     `mikesoft-pipeline` global library registered via JCasC (issue #8).
 
 // Pin a released library tag — never @main (reproducible builds).
-@Library('mikesoft-pipeline@lib-v1.25.0') _
+@Library('mikesoft-pipeline@lib-v1.27.1') _
 
 pipeline {
   // CI runs on an ephemeral kubernetes-plugin pod (issue #96/#101). The
@@ -124,16 +118,10 @@ pipeline {
            description: 'Minimum line coverage (%); below this the build FAILS (policy #38). Non-default requires Fozzie sign-off (#148); 0 = measure+publish only.')
   }
 
-  triggers {
-    githubPush()        // build on every push (githubPullRequest is not a
-                        // valid declarative trigger here — PR-triggered builds
-                        // need a multibranch pipeline / org folder, #143)
-    // Inbound webhooks now route via the YARP reverse-proxy front door
-    // (loki.mikesoft.io) which path-scopes /github-webhook/ to the internal
-    // nginx ingress — see dev-docs/webhook-registration.md (#25). If the
-    // proxy route isn't wired for your repo yet, uncomment the poll fallback:
-    // pollSCM('H/2 * * * *')
-  }
+  // No triggers block (#882). The multibranch job already builds every push and pull request from
+  // the repository's webhook (dev-docs/webhook-registration.md), with a daily scan for a missed one.
+  // githubPush() here started a second build of the same commit. On each push to mikesoft-jenkins it
+  // also woke every job that has it and loads the shared library, so unchanged branches were built.
 
   options {
     timestamps()
@@ -177,12 +165,8 @@ pipeline {
               for (def c in scm.userRemoteConfigs) {
                 remotes << [url: c.url, name: c.name, refspec: c.refspec]
               }
-              def vars = checkout([$class: 'GitSCM', branches: scm.branches,
-                                   extensions: scm.extensions, userRemoteConfigs: remotes])
-              // Declarative exports the SCM variables only around its own
-              // default checkout, so set the one the library reads
-              // (postPrSummary, in the pipeline-level post) by hand.
-              env.GIT_URL = vars.GIT_URL
+              checkout([$class: 'GitSCM', branches: scm.branches,
+                        extensions: scm.extensions, userRemoteConfigs: remotes])
               // mm-bot: read by MSBuild as a property in Restore, Build and Unit Tests (header, 2).
               env.CustomAfterMicrosoftCommonTargets = "${env.WORKSPACE}/ci/mesh-test-reporting.targets"
             }
@@ -318,20 +302,6 @@ pipeline {
         }
         failure {
           echo "CI failed — fix before requesting review (team-skills/github-workflow.md: no failures allowed before merge)."
-        }
-      }
-    }
-  }
-
-  post {
-    always {
-      // PR-comment summary (#198), in a pod the repo's code never ran in (#795).
-      // After the CI stage, so every GATE_* verdict is already set.
-      script {
-        if (env.CHANGE_ID?.trim()) {
-          node('ci-shell') {
-            postPrSummary()
-          }
         }
       }
     }
