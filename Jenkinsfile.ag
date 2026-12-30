@@ -89,8 +89,8 @@
 // rewrite the durable-task scripts the credentialed containers then execute.
 //
 // NOT HERE, on purpose:
-//   - tagReleasedCommit: a release tag needs a GitHub token that can push to
-//     every tagged repo. The image tag already names the build (Gonzo, #793 B1).
+//   - tagReleasedCommit: a release tag needs a GitHub token in the pod after
+//     the build. The image tag already names the build (Gonzo, #793 B1).
 //   - verifyImageDoesNotContain, the boot test: add them to the Publish stage
 //     if a consumer needs them; both run on pushed images, not on the repo.
 //
