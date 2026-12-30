@@ -1,5 +1,5 @@
 // AG for mm-bot (aliasmikesoft/mm-bot#3), from mikesoft-jenkins
-// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at c3ee150 (#795, #800, #896).
+// ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile at ce3e35d (#795, #800, #896).
 //
 // Upstream's code is not trusted (owner decision 2026-12-18, #5): a Dockerfile RUN step is
 // arbitrary code, so the images are built in a credential-free pod and pushed from a separate
@@ -89,8 +89,8 @@
 // rewrite the durable-task scripts the credentialed containers then execute.
 //
 // NOT HERE, on purpose:
-//   - tagReleasedCommit: a release tag needs a GitHub token in the pod after
-//     the build. The image tag already names the build (Gonzo, #793 B1).
+//   - tagReleasedCommit: a release tag needs a GitHub token that can push to
+//     every tagged repo. The image tag already names the build (Gonzo, #793 B1).
 //   - verifyImageDoesNotContain, the boot test: add them to the Publish stage
 //     if a consumer needs them; both run on pushed images, not on the repo.
 //
@@ -99,7 +99,7 @@
 //
 // Threat model and what remains: dev-docs/security/untrusted-ci.md.
 
-@Library('mikesoft-pipeline@lib-v1.25.0') _
+@Library('mikesoft-pipeline@lib-v1.27.1') _
 
 // #208: Groovy-CPS doesn't support the spread-dot operator inside script{}.
 @NonCPS
@@ -132,7 +132,7 @@ pipeline {
     string(name: 'SERVICE_NAME', defaultValue: 'mm-bot',
            description: 'Repo name = CD job path = mikesoft-k8s dir = namespace')
     string(name: 'GIT_SHA', defaultValue: '',
-           description: 'Commit to package (full or short SHA); empty = HEAD of checkout')
+           description: 'Commit to package (full or short SHA); empty = the commit CI tested, or HEAD of main when started by hand')
     string(name: 'BRANCH_NAME', defaultValue: 'main',
            description: 'Branch being packaged; slugified into the shared image tag')
   }

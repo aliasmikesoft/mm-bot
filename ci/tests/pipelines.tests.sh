@@ -198,9 +198,8 @@ assert "AG is triggered by mm-bot's CI main build" \
 
 # --- the isolated templates (mikesoft-jenkins#800) -------------------------------------
 # Upstream's code is not trusted (#5): both pipelines run on mikesoft-jenkins' untrusted
-# templates. The hashes are of each template from its @Library line to the end, at 574576a (AG's at
-# c3ee150):
-#   git -C mikesoft-jenkins show 574576a:ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile \
+# templates. The hashes are of each template from its @Library line to the end, at ce3e35d:
+#   git -C mikesoft-jenkins show ce3e35d:ci-pipelines/templates/dotnet-ci-untrusted.Jenkinsfile \
 #     | awk '/^@Library/{f=1} f' | sha256sum
 # and the same for ag-pipelines/templates/untrusted-multi-image-ag.Jenkinsfile and
 # cd-pipelines/templates/dotnet-cd.Jenkinsfile. To adopt a newer template, copy its code again and
@@ -209,9 +208,9 @@ assert "AG is triggered by mm-bot's CI main build" \
 # These checks catch drift, not attack: a branch that rewrites a Jenkinsfile can rewrite these
 # hashes in the same push. Reviewers of any PR touching a Jenkinsfile or ci/ recompute the hashes
 # from mikesoft-jenkins themselves rather than trust the values here.
-TEMPLATE_CI_SHA=75f38a90ecb1259e6a61016dbca6179a1b55ea27abbaea9d5f2eefb555ababc6
-TEMPLATE_AG_SHA=d64470178d24a38ce563f835f4500513a397c760543751e92dc5643b4dc02e2f
-TEMPLATE_CD_SHA=49c26f8c6affa4c50f8256ae3f468c368cc8d0c575b0ba47a5f37daa1db5ae65
+TEMPLATE_CI_SHA=307c3237a89d31d77eb67071a375fb19c083b3d6c2e32cda77d8d74948f184ba
+TEMPLATE_AG_SHA=8b6387b674a3fc7c7f29f3817a983689d43e526b03b3af3163f9292bc9d05470
+TEMPLATE_CD_SHA=7e7969a8549257a693558271cb446bd1e7d7bb2acd45c9815b1c309b262dfb19
 
 # Removes the literal block $3 from the text $1 at its declared position, right after the literal
 # anchor $2: "$anchor$block" must occur exactly once, and the block nowhere else. Prints the result
@@ -227,7 +226,8 @@ drop_block() { # drop_block <text> <anchor> <block>
 
 # The fork's CI with its three changes (Jenkinsfile header) taken back out, each matched literally
 # at its declared place.
-CI_ANCHOR_2="              env.GIT_URL = vars.GIT_URL
+CI_ANCHOR_2="              checkout([\$class: 'GitSCM', branches: scm.branches,
+                        extensions: scm.extensions, userRemoteConfigs: remotes])
 "
 CI_CHANGE_2="              // mm-bot: read by MSBuild as a property in Restore, Build and Unit Tests (header, 2).
               env.CustomAfterMicrosoftCommonTargets = \"\${env.WORKSPACE}/ci/mesh-test-reporting.targets\"
@@ -288,8 +288,8 @@ assert "CD is dotnet-cd.Jenkinsfile plus exactly the two changes its header list
 # The lines that carry the isolation, checked by name too, so a failure says what moved.
 # Every pod a file can allocate: agent labels and scripted node() blocks.
 labels_of() { code_of "$1" | grep -oE "label '[^']*'|node\('[^']*'\)" | sort | tr '\n' ' '; }
-assert "CI allocates only the ci-dotnet-untrusted pod, and ci-shell once for the PR summary" \
-  test "$(labels_of Jenkinsfile)" = "label 'ci-dotnet-untrusted' node('ci-shell') "
+assert "CI allocates only the ci-dotnet-untrusted pod" \
+  test "$(labels_of Jenkinsfile)" = "label 'ci-dotnet-untrusted' "
 
 assert "AG allocates only the credential-free build pod and the separate publish pod" \
   test "$(labels_of Jenkinsfile.ag)" = "label 'ag-untrusted-build' label 'ag-untrusted-publish' "
@@ -299,17 +299,15 @@ assert "CD allocates only the cd pod (and cd again for the failure alert)" \
 
 no_inline_pods() {
   for f in Jenkinsfile Jenkinsfile.ag Jenkinsfile.cd; do
-    if code_of "$f" | grep -nE 'node[[:space:]]*\(|"node"|podTemplate|kubernetes|agent[[:space:]]*\{[[:space:]]*(docker|dockerfile)|^[[:space:]]*(docker|dockerfile)[[:space:]]*(\{|true)|agent[[:space:]]+any' | grep -vE "^[0-9]+:[[:space:]]*node\('(ci-shell|cd)'\) \{$"; then
+    if code_of "$f" | grep -nE 'node[[:space:]]*\(|"node"|podTemplate|kubernetes|agent[[:space:]]*\{[[:space:]]*(docker|dockerfile)|^[[:space:]]*(docker|dockerfile)[[:space:]]*(\{|true)|agent[[:space:]]+any' | grep -vE "^[0-9]+:[[:space:]]*node\('cd'\) \{$"; then
       echo "in $f"; return 1
     fi
   done
 }
 assert "no other node(), no podTemplate, no kubernetes, docker or 'any' agent in any pipeline" no_inline_pods
 
-postpr_in_ci_shell() {
-  [ "$(code_of Jenkinsfile | grep -c 'postPrSummary()')" -eq 1 ] && code_of Jenkinsfile | grep -B1 'postPrSummary()' | grep -q "node('ci-shell')"
-}
-assert "postPrSummary runs only in a fresh ci-shell pod, never in the CI pod" postpr_in_ci_shell
+assert "CI posts no pull request comment: that needs a GitHub token (the step left the library in 1.27)" \
+  bash -c "! grep -v '^[[:space:]]*//' Jenkinsfile | grep -n 'postPrSummary'"
 
 no_credential_checkout() {
   for f in Jenkinsfile Jenkinsfile.ag; do
